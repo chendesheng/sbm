@@ -4,7 +4,7 @@ import { isAbsolute, join } from 'node:path';
 import { homedir } from 'node:os';
 import { Paths, SYSTEM_BASE, userDataRoot, atomicWrite, checked, exists, optionalRead, restoreFile, run, withLock } from './system';
 import { Service, errorMessage, plist } from './service';
-import { defaultBootDir, defaultUserRoot, isMacos, isWindows } from './platform';
+import { defaultBootDir, defaultUserRoot, hostPlatform, isMacos, isWindows } from './platform';
 
 export type Owner = { uid: number; gid: number };
 export type Registration = Owner & { version: number; base: string };
@@ -40,6 +40,7 @@ export async function invokingOwner(): Promise<Owner & { home: string }> {
 }
 
 export async function managedStorage() {
+  if (hostPlatform === 'linux') return { paths: new Paths(), owner: { uid: 0, gid: 0 }, legacy: false };
   const owner = await invokingOwner();
   // Windows is intentionally single-root and unprivileged: the core, its
   // configuration, and login startup all belong to the invoking user.
@@ -108,7 +109,7 @@ export function relocateConfig(text: string, before: string, after: string): str
 export async function migrateStorage(service: Service, owner: Owner): Promise<void> {
   const paths = service.paths;
   if (await readRegistration(paths.systemBase)) return;
-  const legacy = new Paths(paths.systemBase, paths.bootDir, paths.label, paths.domain);
+  const legacy = new Paths(paths.systemBase, paths.bootDir, paths.label, paths.domain, paths.systemBase, paths.kind);
   await mkdir(legacy.base, { recursive: true, mode: 0o700 });
   const legacyInfo = await lstat(legacy.base);
   if (!legacyInfo.isDirectory() || legacyInfo.isSymbolicLink()) throw new Error('Legacy storage must be a regular directory.');

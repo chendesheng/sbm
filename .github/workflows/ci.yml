@@ -14,6 +14,42 @@ permissions:
   contents: read
 
 jobs:
+  linux-x64:
+    name: Linux x64 / systemd
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - run: bun install --frozen-lockfile
+      - run: bun run test:source
+      - run: bun run build
+      - name: Exercise system service
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          sudo --preserve-env=GITHUB_TOKEN ./dist/sbm install --version 1.14.4
+          ./dist/sbm start --config examples/config.json
+          ./dist/sbm enable
+          systemctl is-enabled --quiet sbm-sing-box.service
+          ./dist/sbm disable
+          ./dist/sbm pause
+          sudo ./dist/sbm status | grep -F 'State: paused (direct routing; core running)'
+          ./dist/sbm start
+          sudo ./dist/sbm status | grep -F 'State: running'
+          systemctl is-active --quiet sbm-sing-box.service
+
+      - name: Stage Linux binary
+        run: install -m 0755 dist/sbm dist/sbm-linux-x64
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sbm-linux-x64
+          path: dist/sbm-linux-x64
+          if-no-files-found: error
+
   macos-arm64:
     name: macOS arm64
     runs-on: macos-15
@@ -135,6 +171,9 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "sbm status failed ($LASTEXITCODE)" }
             $status | Write-Host
             if (-not ($status -match 'State: running')) { throw 'Unexpected sbm status' }
+            $packageDir = Join-Path $env:RUNNER_TEMP 'package with spaces'
+            New-Item -ItemType Directory -Path $packageDir | Out-Null
+            Copy-Item (Join-Path $env:LOCALAPPDATA 'sbm\bin\sing-box.exe') $packageDir
           } finally {
             $run = Join-Path $env:LOCALAPPDATA 'sbm\run.json'
             if (Test-Path $run) {
@@ -143,6 +182,30 @@ jobs:
             }
             Remove-Item (Join-Path $env:LOCALAPPDATA 'sbm') -Recurse -Force -ErrorAction SilentlyContinue
           }
+
+      - name: Adopt an existing Windows executable
+        shell: pwsh
+        run: |
+          $pkg = Join-Path $env:RUNNER_TEMP 'package with spaces'
+          $exe = Join-Path $pkg 'sing-box.exe'
+          $env:PATH = "$pkg;$env:PATH"
+          $sbm = Join-Path $PWD 'dist\sbm.exe'
+          $originalHash = (Get-FileHash $exe).Hash
+          try {
+            & $sbm install
+            if ($LASTEXITCODE -ne 0) { throw 'External install failed' }
+            & $sbm start --config (Join-Path $env:RUNNER_TEMP 'sbm-smoke.json')
+            if ($LASTEXITCODE -ne 0) { throw 'External start failed' }
+            $corePid = (Get-Content (Join-Path $env:LOCALAPPDATA 'sbm\run.json') -Raw | ConvertFrom-Json).pid
+            if ((Get-Process -Id $corePid).Path -ne $exe) { throw 'Unexpected running executable' }
+            $message = & $sbm upgrade 2>&1
+            if ($LASTEXITCODE -eq 0 -or "$message" -notmatch 'externally managed') { throw 'Expected upgrade refusal' }
+            if ((Get-FileHash $exe).Hash -ne $originalHash) { throw 'External executable was modified' }
+            if ((Get-Process -Id $corePid).Path -ne $exe) { throw 'External process changed' }
+          } finally {
+            if ($corePid) { Stop-Process -Id $corePid -Force -ErrorAction SilentlyContinue }
+          }
+          exit 0
 
   windows-x64-tests:
     name: Windows x64 tests

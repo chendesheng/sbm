@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os';
 import { Paths, exists, type Result, type Runner } from '../src/system';
 import { Service } from '../src/service';
 import { WindowsUserHost } from '../src/hosts/windows';
-import { activatePreparedInstall, selectAsset, withPreparedInstall } from '../src/install';
+import { findExternalCore, useExternalCore } from '../src/external-core';
+import { install, activatePreparedInstall, selectAsset, withPreparedInstall } from '../src/install';
 import type { Downloader } from '../src/download';
 
 const roots: string[] = [];
@@ -187,3 +188,31 @@ test('windows activation replaces a stopped core without authorization', async (
   expect(await readFile(paths.core, 'utf8')).toBe('1.1.0');
   expect(paths.core.endsWith('sing-box.exe')).toBe(true);
 });
+
+for (const kind of ['linux', 'macos', 'windows'] as const) {
+  test(`${kind} adopts an external core and protects it across invocations and package removal`, async () => {
+    const root = await mkdtemp(join(tmpdir(), 'sbm-external-')); roots.push(root);
+    const paths = new Paths(join(root, 'data'), join(root, 'boot'), undefined, undefined, undefined, kind);
+    const directory = join(root, 'package manager');
+    const external = join(directory, kind === 'windows' ? 'sing-box.exe' : 'sing-box');
+    await mkdir(directory);
+    await writeFile(external, 'core', { mode: 0o755 });
+    expect(await findExternalCore(paths, directory)).toBe(external);
+    const service = new Service(paths, async args => {
+      expect(args).toEqual([external, 'version']);
+      return ok('sing-box version 1.14.7');
+    });
+    await paths.prepare();
+    await expect(useExternalCore(service, external, '1.0.0')).rejects.toThrow('requested version');
+    expect(await exists(paths.coreRecord)).toBe(false);
+    await useExternalCore(service, external, 'v1.14.7');
+    const reopened = new Paths(paths.base, paths.bootDir, undefined, undefined, undefined, kind);
+    expect(reopened.core).toBe(external);
+    expect(await findExternalCore(reopened, '')).toBe(external);
+    expect(await exists(paths.managedCore)).toBe(false);
+    await expect(activatePreparedInstall(service, join(root, 'unused'))).rejects.toThrow('externally managed');
+    expect(await readFile(external, 'utf8')).toBe('core');
+    await rm(external);
+    await expect(install(service, undefined, async () => { throw new Error('unexpected release lookup'); })).rejects.toThrow('External sing-box is missing');
+  });
+}

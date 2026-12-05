@@ -1,8 +1,8 @@
 export const HELP = `sbm 0.1.1 — sing-box manager
 
 Usage:
-  sbm install [--version <version>]  Install the latest stable or selected core
-  sbm upgrade [--version <version>]  Alias of install
+  sbm install [--version <version>]  Use an installed sing-box or download a core
+  sbm upgrade [--version <version>]  Update an sbm-managed core
   sbm start [--config <file>]        Start; optionally apply a configuration
   sbm pause                        Route all traffic directly; keep sing-box running
   sbm status                       Show state, version, config and log paths
@@ -15,11 +15,11 @@ Usage:
   sbm --help
   sbm --version
 
-start never installs a core. Run sbm install first.
-On macOS sing-box runs as a launchd service; on Windows it runs in user mode
-and starts at sign-in without administrator rights.
+start can use an existing sing-box. Run sbm install to download a missing core.
+Linux uses a systemd system service. macOS uses launchd.
+Windows runs sing-box in user mode and can start it at sign-in.
 `;
-export type Command = 'install' | 'start' | 'pause' | 'status' | 'enable' | 'disable' | 'help' | 'version' | 'config';
+export type Command = 'install' | 'upgrade' | 'start' | 'pause' | 'status' | 'enable' | 'disable' | 'help' | 'version' | 'config';
 export type RouteArgs = { action: 'list' | 'add' | 'remove'; priority: boolean; field?: 'ip_cidr' | 'domain' | 'domain_suffix'; value?: string; outbound?: string };
 export type Args = { command: Command; value?: string; route?: RouteArgs; configAction?: 'backup' | 'restore' };
 export function parseArgs(args: string[]): Args {
@@ -46,11 +46,10 @@ export function parseArgs(args: string[]): Args {
     if (route.outbound && route.outbound !== 'direct') throw new Error('Only the direct outbound is supported.');
     return { command: 'config', route };
   }
-  const name = args[0];
-  const command = name === 'upgrade' ? 'install' : name;
-  if (!['install', 'start', 'pause', 'status', 'enable', 'disable'].includes(command)) throw new Error(`Unknown command: ${name}. Run sbm --help.`);
+  const command = args[0];
+  if (!['install', 'upgrade', 'start', 'pause', 'status', 'enable', 'disable'].includes(command)) throw new Error(`Unknown command: ${command}. Run sbm --help.`);
   if (args.length === 2 && ['--help', '-h'].includes(args[1])) return { command: 'help' };
-  const option = command === 'install' ? '--version' : command === 'start' ? '--config' : undefined;
-  if (args.length !== 1 && !(option !== undefined && args.length === 3 && args[1] === option && !!args[2] && !args[2].startsWith('--'))) throw new Error(`Invalid arguments for ${name}. Run sbm --help.`);
+  const option = command === 'install' || command === 'upgrade' ? '--version' : command === 'start' ? '--config' : undefined;
+  if (args.length !== 1 && !(option !== undefined && args.length === 3 && args[1] === option && !!args[2] && !args[2].startsWith('--'))) throw new Error(`Invalid arguments for ${command}. Run sbm --help.`);
   return { command: command as Command, value: args[2] };
 }

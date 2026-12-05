@@ -3,9 +3,10 @@ import { fchownSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { open, readFile, readdir, lstat, mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { atomicWrite, exists, optionalRead, restoreFile, writeNewFile, type Paths } from './system';
+import { atomicWrite, optionalRead, run, restoreFile, writeNewFile, type Paths } from './system';
 import { prepareRoutingConfig } from './routing-mode';
 import { Service, errorMessage } from './service';
+import { createServiceHost } from './hosts';
 import { isWindows } from './platform';
 
 const MAX_FILE = 32 * 1024 * 1024;
@@ -102,7 +103,7 @@ export async function backupConfig(paths: Paths, destination: string): Promise<s
   const stage = await mkdtemp(join(paths.base, '.backup-'));
   try {
     await mkdir(join(stage, 'files'), { mode: 0o700 });
-    const manifest: Manifest = { format: 'sbm-config-backup', version: 1, bootEnabled: await exists(paths.bootPlist), files: [] };
+    const manifest: Manifest = { format: 'sbm-config-backup', version: 1, bootEnabled: await createServiceHost(paths, run).bootEnabled(), files: [] };
     let total = 0;
     for (const path of names) {
       if ((await lstat(join(paths.base, path))).size > MAX_FILE) throw new Error('Managed files exceed backup size limits.');
@@ -159,7 +160,8 @@ export async function restoreConfig(service: Service, archive: string): Promise<
     for (const [path] of contents) await safeParents(paths.base, path);
     const previous = new Map<string, Buffer | undefined>();
     for (const [path] of contents) previous.set(path, await optionalRead(join(paths.base, path)));
-    const oldBoot = await optionalRead(paths.bootPlist);
+    const bootEnabled = await service.bootEnabled();
+    const oldBoot = paths.kind === 'macos' ? await optionalRead(paths.bootPlist) : undefined;
     const before = await service.state();
     const wasPaused = !!before.pid && await service.routingPaused();
     try {
@@ -173,7 +175,9 @@ export async function restoreConfig(service: Service, archive: string): Promise<
       try {
         await service.stop();
         for (const [path, data] of previous) await restoreFile(join(paths.base, path), data);
-        await restoreFile(paths.bootPlist, oldBoot, 0o644);
+        if (paths.kind === 'macos') await restoreFile(paths.bootPlist, oldBoot, 0o644);
+        else if (bootEnabled) await service.host.enableBoot();
+        else await service.host.disableBoot();
         if (before.loaded) { await service.launch(); if (wasPaused) await service.pause(true); }
       } catch (rollback) { throw new Error(`${errorMessage(error)} Rollback failed: ${errorMessage(rollback)}`); }
       throw new Error(`${errorMessage(error)} Previous configuration and service state restored.`);

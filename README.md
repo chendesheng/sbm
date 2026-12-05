@@ -2,7 +2,46 @@
 
 [![CI](https://github.com/chendesheng/sbm/actions/workflows/ci.yml/badge.svg)](https://github.com/chendesheng/sbm/actions/workflows/ci.yml)
 
-A small manager for [sing-box](https://github.com/SagerNet/sing-box), with a CLI and a native macOS menu bar app, written in TypeScript and compiled to native code with [ScriptC](https://scriptc.dev). On macOS the CLI exits after each command and launchd runs sing-box directly; on Windows the CLI runs sing-box as an ordinary user process. Supports Apple Silicon Macs, plus a user-mode Windows x64 port in progress.
+A small manager for [sing-box](https://github.com/SagerNet/sing-box), with a CLI and a native macOS menu bar app, written in TypeScript and compiled to native code with [ScriptC](https://scriptc.dev). Linux uses systemd, macOS uses launchd, and Windows runs sing-box as an ordinary user process.
+
+## Use an existing sing-box
+
+On Linux, macOS, and Windows, `sbm start --config <file>` can run an existing sing-box directly. To select it without starting it, use `sbm install`. On a fresh setup sbm searches absolute directories on PATH for `sing-box` (Windows: `sing-box.exe`) and checks its version locally. It also checks the usual Homebrew locations on macOS and system binary directories on Linux. Linux system-service commands use sudo's PATH.
+
+sbm remembers the executable's path, so later commands and boot startup use the same installation. Package updates at that path take effect on the next core restart. For an external core, `sbm upgrade` exits with an error and you upgrade through the original installer. A mismatched `install --version` reports the installed version. Existing sbm-owned installations retain their managed upgrade behavior. If no executable is found on a fresh installation, `sbm install` downloads the official core.
+
+## Omarchy / Arch Linux (x86-64)
+
+Copy `sbm-linux-x64` to the Omarchy machine. From the directory containing the binary, run:
+
+```sh
+sudo install -m 0755 ./sbm-linux-x64 /usr/local/bin/sbm
+sudo pacman -S --needed sing-box
+sbm start --config /path/to/your/config.json
+sudo sbm status
+```
+
+Use a Linux-compatible sing-box configuration. The system service can open a TUN device. `sbm enable` enables startup at boot, and `sbm disable` turns boot startup off. `sbm pause` switches to direct routing and `sbm start` resumes normal routing. Use `sudo systemctl stop sbm-sing-box.service` to stop the process entirely.
+
+The core, config, and logs live in the private, root-owned `/var/lib/sbm` directory. Verified downloads are cached in `/var/cache/sbm`. Commands that manage these files request sudo. Plain `sbm status` can read systemd state, and `sudo sbm status` can also read the installed version and routing mode. Config backup and restore use the Arch `zip` and `unzip` packages.
+
+Build natively on Linux with Bun, Node.js 24+, and a C toolchain (`base-devel` on Arch):
+
+```sh
+bun install --frozen-lockfile
+bun run build
+./dist/sbm --version
+```
+
+To cross-build on macOS with Zig on `PATH`, run:
+
+```sh
+mkdir -p .runtime/linux-x64
+npm pack @scriptc/runtime-linux-x64-gnu@0.4.7 --pack-destination .runtime
+tar -xzf .runtime/scriptc-runtime-linux-x64-gnu-0.4.7.tgz -C .runtime/linux-x64 --strip-components=1
+SCRIPTC_TARGET=x86_64-linux-gnu.2.34 SCRIPTC_RUNTIME_PACK="$PWD/.runtime/linux-x64" \
+  bun scripts/build.mjs src/cli.ts dist/sbm-linux-x64
+```
 
 ## Windows user mode
 
@@ -35,7 +74,7 @@ SCRIPTC_TARGET=x86_64-windows-gnu SCRIPTC_RUNTIME_PACK="$PWD/package" \
 
 Windows release binaries are cross-compiled on macOS. ScriptC 0.4.7's native Windows compiler currently overflows its stack while compiling this codebase, so CI runs the Windows platform tests natively but builds the executable from macOS.
 
-## Build and install the CLI
+## Build and install the macOS CLI
 
 Install Bun for dependency installation, builds and source tests, Node.js 24 or later for ScriptC's npm installer, and the Xcode Command Line Tools (`xcode-select --install`), then:
 
@@ -59,8 +98,9 @@ Pushing a `v*` tag whose number matches `package.json` runs the release workflow
 | Asset | Platform |
 | --- | --- |
 | `sbm-macos-arm64` | macOS 14 or later on Apple Silicon |
+| `sbm-linux-x64` | x86-64 Linux with systemd, including Omarchy |
 | `sbm-windows-x64.exe` | Windows 10/11 x64 |
-| `SHA256SUMS` | SHA-256 checksums for both binaries |
+| `SHA256SUMS` | SHA-256 checksums for all three binaries |
 
 The macOS binary is ad-hoc signed but not notarized, and the Windows binary is unsigned, so Gatekeeper or SmartScreen may ask for confirmation. The release contains the CLI only, not the macOS menu bar app.
 
@@ -91,7 +131,7 @@ The menu bar uses a monochrome paper-plane app icon. The menu header shows the f
 
 The **VPS** group is visible only while sing-box is running; VPS status polling also pauses when sing-box is not running. It has an **Exit** submenu with **DMIT direct**, **Japan**, and **Los Angeles**, plus a **WPS tunnel** switch. It uses the existing HTTP panel from `xray-setup` through the authenticated private Xray route. Requests use JavaScript `fetch`, just like release downloads, with no curl process or native HTTP bridge. When the managed DNS hosts configuration supplies an IPv4 address for `vps.internal`, sbm uses the existing numeric HTTP panel endpoint at that address on port 8787 to avoid system DNS failures; otherwise it uses `http://vps.internal`. The panel remains a VPS loopback service reached through Xray. HTTP controls use the selected endpoint's exact Origin and a fresh CSRF token; redirects and automatic control retries are disabled. GitHub downloads continue to use HTTPS. Opening the menu refreshes the service state first and then refreshes VPS status only if sing-box is running. Status refreshes on opening and every five seconds; unavailable controls are disabled. Exit changes are asynchronous: the checkmark follows the server's applied mode, and **Switching…** remains until the server finishes. DMIT direct retains the panel's OpenAI-via-Japan routing. The WPS switch updates locally as soon as you click and remains responsive while the server applies it. Requests run one at a time and coalesce to your latest selection; stale status responses cannot move the switch back. If the latest change fails, the switch returns to the last confirmed value and reports the failure. It controls both running state and boot startup, just like the panel, without a tooltip. These are VPS-wide settings shared by clients. Each user action fetches a fresh CSRF token and sends the panel's required origin; failed control requests are never automatically retried.
 
-Every menu opening checks the latest stable official release in the background. The update item stays hidden during the check and appears as **Upgrade to {version}** only when a newer version is available. It stays hidden when the installed core is up to date or the check fails; failed checks retry on the next opening. Start/Pause stays available during the check. Clicking the upgrade item installs the displayed release. During download the item is disabled and displays **Upgrading (42%)**, or a received byte count when the server gives no total size. It continues updating with the menu open, and opening the menu during an upgrade preserves its progress display. Checksum verification, executable-version verification, and saved-config validation finish before any administrator request. A stopped core is replaced without elevation and stays stopped. A core paused in direct mode is still running, so upgrades require authorization and retain direct mode. A running upgrade requests native macOS authorization only for activation/restart, with rollback on failure. Pause/Start switches routing through the local Clash API without authorization once routing pause is configured. Initial setup and starting a stopped service still require native authorization. Cancelling the password dialog leaves the operation unapplied. Operation errors use native alerts; no terminal is opened.
+For an sbm-managed core, each menu opening checks the latest stable official release in the background. For an external core, the app skips the release check and hides the upgrade item. The update item stays hidden during the check and appears as **Upgrade to {version}** only when a newer version is available. It stays hidden when the installed core is up to date or the check fails; failed checks retry on the next opening. Start/Pause stays available during the check. Clicking the upgrade item installs the displayed release. During download the item is disabled and displays **Upgrading (42%)**, or a received byte count when the server gives no total size. It continues updating with the menu open, and opening the menu during an upgrade preserves its progress display. Checksum verification, executable-version verification, and saved-config validation finish before any administrator request. A stopped core is replaced without elevation and stays stopped. A core paused in direct mode is still running, so upgrades require authorization and retain direct mode. A running upgrade requests native macOS authorization only for activation/restart, with rollback on failure. Pause/Start switches routing through the local Clash API without authorization once routing pause is configured. Initial setup and starting a stopped service still require native authorization. Cancelling the password dialog leaves the operation unapplied. Operation errors use native alerts; no terminal is opened.
 
 The AppKit menu is a small Objective-C bridge called through ScriptC's C FFI. A native `node:worker_threads` worker runs the shared TypeScript service, download, and install modules so AppKit's menu tracking loop cannot stall downloads. A bundled, short-lived `sbm-control` executable uses the same modules for authorized service changes. The app never invokes the sbm CLI and never migrates legacy storage automatically.
 
@@ -108,7 +148,7 @@ ScriptC is experimental. This port was verified on macOS arm64 with ScriptC **0.
 ```sh
 sbm install                       # Install latest stable sing-box, without starting it
 sbm install --version 1.14.4      # Select a specific version (including a downgrade)
-sbm upgrade                      # Exact alias of install
+sbm upgrade                      # Upgrade an sbm-managed core
 sbm start --config /path/to/config.json
 sbm start                        # Use the saved copy; already running is a successful no-op
 sbm status                       # Version, PID/state, boot setting, config/log locations, cache folder and size
@@ -128,7 +168,7 @@ sbm config restore --file /path/to/sbm-backup.zip
 
 Starting a stopped system service, setting up routing pause for the first time, changing boot registration, and restoring a backup still request sudo when needed. After setup, `pause` and an already-running plain `start` switch routing without elevation. An already-stopped `pause` and already-disabled `disable` return without elevation. Cancelling authorization leaves the requested operation unapplied. Boot startup defaults to disabled. There is no `stop` or `logs` command.
 
-`start` **never** installs or upgrades a core. Run `install` first. The first start requires `--config`; afterwards plain `start` uses the saved configuration. With `--config`, sbm validates an exact snapshot, saves it as `config.json`, and restarts a running instance. It always manages one instance. The source file remains untouched; later source edits require another `start --config`. Invalid configurations leave the running service unchanged. Failed startup restores the previous config and previous active state; a rollback failure is reported explicitly.
+`start` **never** installs or upgrades a core. For a downloaded core, run `install` first. The first start requires `--config`; afterwards plain `start` uses the saved configuration. With `--config`, sbm validates an exact snapshot, saves it as `config.json`, and restarts a running instance. It always manages one instance. The source file remains untouched; later source edits require another `start --config`. Invalid configurations leave the running service unchanged. Failed startup restores the previous config and previous active state; a rollback failure is reported explicitly.
 
 `pause` keeps sing-box and its TUN interface running and selects a dedicated direct routing mode. It overrides existing traffic and DNS rules, preserves records from configured `hosts` DNS servers, uses the system's local DNS resolver for other names, and closes existing connections so clients reconnect through the direct route. Preserving host records prevents known private names from acquiring a negative DNS cache during Pause; it does not make proxy-only destinations reachable while paused. `start` restores the previous routing mode and closes connections again; it does not restart a running core.
 
@@ -140,7 +180,7 @@ The first Pause prepares the saved JSON configuration and restarts the service o
 
 `enable` and `disable` only change boot registration. Pause no longer disables a running service: a routing-paused core still needs authorization for upgrades. Across a reboot, the mode follows sing-box's configured mode-cache behavior; use `start` to return to normal routing. With boot startup disabled, the service will not start on reboot.
 
-`install` and `upgrade` look up the same official release through GitHub's API, stream the native macOS archive using JavaScript fetch, verify its published SHA-256 digest and reported core version, and check the saved configuration before replacing the core. Downloads and redirects must use HTTPS, with timeouts and partial-file cleanup. Releases without a published SHA-256 digest are rejected. The same installed version leaves the service and installed files unchanged. Release metadata is checked each time, but a checksum-valid cached archive is reused without downloading the binary again. A running service is restarted after replacement; a stopped service stays stopped, and direct routing mode is retained across a running upgrade. Failed activation restores the previous binary and active state. Downloads and validation occur before stopping the old core. After sudo, installation rechecks a private snapshot of the archive and validates the saved configuration before replacing anything. Cancelling sudo removes the temporary handoff files and leaves managed state unchanged; the verified archive stays cached for the next attempt. Network/API rate-limit failures leave the installation unchanged. No GitHub token is required or read.
+When a download is needed, `install` and `upgrade` look up the official release through GitHub's API, stream the native macOS archive using JavaScript fetch, verify its published SHA-256 digest and reported core version, and check the saved configuration before replacing the core. Downloads and redirects must use HTTPS, with timeouts and partial-file cleanup. Releases without a published SHA-256 digest are rejected. The same installed version leaves the service and installed files unchanged. Release metadata is checked each time, but a checksum-valid cached archive is reused without downloading the binary again. A running service is restarted after replacement; a stopped service stays stopped, and direct routing mode is retained across a running upgrade. Failed activation restores the previous binary and active state. Downloads and validation occur before stopping the old core. After sudo, installation rechecks a private snapshot of the archive and validates the saved configuration before replacing anything. Cancelling sudo removes the temporary handoff files and leaves managed state unchanged; the verified archive stays cached for the next attempt. Network/API rate-limit failures leave the installation unchanged. No GitHub token is required or read.
 
 Concurrent mutating commands wait for a filesystem lock for up to 30 seconds. After an abrupt CLI termination, the error identifies the lock directory and its `pid` file; confirm no sbm operation is still running before removing a stale lock.
 

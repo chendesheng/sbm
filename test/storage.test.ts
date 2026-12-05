@@ -14,8 +14,8 @@ afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { rec
 
 async function fixture(running = false) {
   const root = await mkdtemp(join(tmpdir(), 'sbm-storage-')); roots.push(root);
-  const old = new Paths(join(root, 'system'), join(root, 'boot'));
-  const paths = new Paths(join(root, 'user/Library/Application Support/sbm'), old.bootDir, old.label, old.domain, old.base);
+  const old = Paths.macos(join(root, 'system'), join(root, 'boot'));
+  const paths = new Paths(join(root, 'user/Library/Application Support/sbm'), old.bootDir, old.label, old.domain, old.base, 'macos');
   await old.prepare();
   await writeFile(old.core, 'core', { mode: 0o755 });
   await writeFile(join(old.base, 'direct.json'), '{"version":1,"rules":[]}');

@@ -17,7 +17,7 @@ async function rejects(action: () => Promise<unknown>, message: string) {
 }
 async function smoke() {
   const root = await mkdtemp(join(tmpdir(), 'sbm-native-'));
-  const paths = new Paths(join(root, 'app & data'), join(root, 'boot'));
+  const paths = Paths.macos(join(root, 'app & data'), join(root, 'boot'));
   let active = false, invalid = false;
   const runner: Runner = async args => {
     if (args[0] === '/bin/launchctl') {
@@ -106,12 +106,12 @@ async function smoke() {
     invalid = false;
     await service.stop(); await restoreConfig(service, backup);
     check(!active, 'Paused restore started the service');
-    const legacy = new Paths(join(root, 'legacy'), join(root, 'migration-boot'));
+    const legacy = Paths.macos(join(root, 'legacy'), join(root, 'migration-boot'));
     await legacy.prepare();
     await writeNewFile(legacy.core, 'fixture');
     await atomicWrite(join(legacy.base, 'direct.json'), '{"version":1,"rules":[]}');
     await atomicWrite(legacy.config, JSON.stringify({ route: { rule_set: [{ type: 'local', path: join(legacy.base, 'direct.json') }] } }));
-    const userPaths = new Paths(join(root, 'user/Library/Application Support/sbm'), legacy.bootDir, legacy.label, legacy.domain, legacy.base);
+    const userPaths = new Paths(join(root, 'user/Library/Application Support/sbm'), legacy.bootDir, legacy.label, legacy.domain, legacy.base, 'macos');
     const userService = new Service(userPaths, runner, { attempts: 4, interval: 1, stableSamples: 1 });
     await migrateStorage(userService, { uid: process.getuid?.() ?? 0, gid: process.getgid?.() ?? 0 });
     check((await readRegistration(legacy.base))?.base === userPaths.base, 'Native owner registration failed');

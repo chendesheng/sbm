@@ -1,3 +1,4 @@
+import { findExternalCore, externalUpgradeError, useExternalCore } from './external-core';
 import { createHash } from 'node:crypto';
 import { chmod, lstat, mkdir, mkdtemp, readFile, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -34,9 +35,10 @@ export function selectAsset(release: Release, arch: string, kind: PlatformKind =
   const version = release.tag_name.replace(/^v/, '');
   if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version) || release.draft) throw new Error('Invalid release metadata.');
   const windows = isWindows(kind);
-  const folder = `sing-box-${version}-${windows ? 'windows' : 'darwin'}-${cpu}`;
+  const os = kind === 'macos' ? 'darwin' : kind;
+  const folder = `sing-box-${version}-${os}-${cpu}`;
   const asset = release.assets.find(a => a.name === `${folder}.${windows ? 'zip' : 'tar.gz'}`);
-  if (!asset) throw new Error(`Official release has no ${cpu} ${windows ? 'Windows' : 'macOS'} archive.`);
+  if (!asset) throw new Error(`Official release has no ${cpu} ${windows ? 'Windows' : kind === 'linux' ? 'Linux' : 'macOS'} archive.`);
   if (!/^sha256:[a-f0-9]{64}$/i.test(asset.digest || '')) throw new Error('Release has no published SHA-256 digest; refusing an unverified installation.');
   if (!asset.browser_download_url.startsWith('https://github.com/SagerNet/sing-box/releases/download/')) throw new Error('Unexpected release download URL.');
   return { asset, version, folder, binary: coreName(kind) };
@@ -50,6 +52,11 @@ async function response(fetcher: Fetcher, url: string) {
   return result;
 }
 export async function install(service: Service, requested?: string, fetcher = fetchRelease, arch = process.arch, downloader: Downloader = download, cacheRoot = defaultCacheRoot()): Promise<string> {
+  const external = await findExternalCore(service.paths);
+  if (external) {
+    await service.paths.prepare();
+    return useExternalCore(service, external, requested);
+  }
   return withPreparedInstall(requested, directory => activatePreparedInstall(service, directory, arch), fetcher, arch, downloader, service.runner, cacheRoot, {}, service.paths.kind);
 }
 
@@ -140,6 +147,8 @@ export async function activatePreparedAsUser(service: Service, directory: string
 
 // Called after elevation. Snapshot and recheck the archive before using it as root.
 export async function activatePreparedInstall(service: Service, directory: string, arch = process.arch): Promise<string> {
+  const external = await findExternalCore(service.paths);
+  if (external) throw externalUpgradeError(external);
   const metadata = JSON.parse(await readFile(join(directory, 'release.json'), 'utf8')) as Release;
   const kind = service.paths.kind;
   const { asset, version, folder, binary: name } = selectAsset(metadata, arch, kind);
@@ -165,13 +174,13 @@ export async function activatePreparedInstall(service: Service, directory: strin
     const wasPaused = !!before.pid && await service.routingPaused();
     if (before.loaded) await service.stop();
     try {
-      if (old) await atomicWrite(`${p.core}.previous`, old, 0o755);
-      await rename(binary, p.core);
+      if (old) await atomicWrite(`${p.managedCore}.previous`, old, 0o755);
+      await rename(binary, p.managedCore);
       if (before.loaded) { await service.launch(); if (wasPaused) await service.pause(true); }
     } catch (error) {
       try {
         await service.stop();
-        await restoreFile(p.core, old, 0o755);
+        await restoreFile(p.managedCore, old, 0o755);
         if (before.loaded && old) { await service.launch(); if (wasPaused) await service.pause(true); }
       } catch (rollback) {
         throw new Error(`${errorMessage(error)} Rollback failed: ${errorMessage(rollback)}`);

@@ -44,6 +44,9 @@ jobs:
           - os: macos-15
             asset: sbm-macos-arm64
             kind: macos
+          - os: ubuntu-24.04
+            asset: sbm-linux-x64
+            kind: linux
           - os: macos-15
             asset: sbm-windows-x64.exe
             kind: windows
@@ -79,8 +82,8 @@ jobs:
         if: matrix.kind == 'macos'
         run: bun run test:source
 
-      - name: Build (macOS)
-        if: matrix.kind == 'macos'
+      - name: Build native CLI
+        if: matrix.kind != 'windows'
         run: bun run build
 
       - name: Build (Windows cross)
@@ -103,6 +106,12 @@ jobs:
           file dist/sbm | grep -q arm64
           codesign --force --sign - dist/sbm
           codesign --verify --verbose=2 dist/sbm
+
+      - name: Verify (Linux)
+        if: matrix.kind == 'linux'
+        run: |
+          test "v$(./dist/sbm --version)" = "$TAG"
+          ./dist/sbm status
 
       - name: Verify (Windows cross)
         if: matrix.kind == 'windows'
@@ -147,7 +156,7 @@ jobs:
         working-directory: release
         run: |
           set -euo pipefail
-          sha256sum sbm-macos-arm64 sbm-windows-x64.exe > SHA256SUMS
+          sha256sum sbm-macos-arm64 sbm-linux-x64 sbm-windows-x64.exe > SHA256SUMS
           cat SHA256SUMS
 
       - name: Publish release
@@ -161,4 +170,4 @@ jobs:
           gh release delete "$TAG" --yes 2>/dev/null || true
           create=(--title "sbm $TAG" --verify-tag --generate-notes)
           case "$TAG" in *-*) create+=(--prerelease) ;; esac
-          gh release create "$TAG" "${create[@]}" sbm-macos-arm64 sbm-windows-x64.exe SHA256SUMS
+          gh release create "$TAG" "${create[@]}" sbm-macos-arm64 sbm-linux-x64 sbm-windows-x64.exe SHA256SUMS

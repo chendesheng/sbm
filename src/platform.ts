@@ -1,18 +1,22 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
-// sbm runs as a launchd system service on macOS and as an unprivileged,
-// per-user process on Windows. The Windows layout therefore never touches
-// ProgramData, the Service Control Manager, or an elevated token.
-export type PlatformKind = 'macos' | 'windows';
+export type PlatformKind = 'macos' | 'windows' | 'linux';
 
-export const hostPlatform: PlatformKind = process.platform === 'win32' ? 'windows' : 'macos';
+function detectPlatform(): PlatformKind {
+  switch (process.platform) {
+    case 'darwin': return 'macos';
+    case 'win32': return 'windows';
+    case 'linux': return 'linux';
+    default: throw new Error(`Unsupported platform: ${process.platform}`);
+  }
+}
+export const hostPlatform = detectPlatform();
 
 export function isWindows(kind: PlatformKind = hostPlatform): boolean { return kind === 'windows'; }
 export function isMacos(kind: PlatformKind = hostPlatform): boolean { return kind === 'macos'; }
 
-// Only the macOS design owns a root service account. Windows operations run
-// with the invoking user's token, so nothing needs sudo or a UAC prompt.
+// Windows runs as the invoking user. System service changes on Unix require root.
 export function isPrivileged(kind: PlatformKind = hostPlatform): boolean {
   if (isWindows(kind)) return true;
   return process.getuid?.() === 0;
@@ -32,22 +36,26 @@ export function roamingAppData(home = homedir()): string {
 }
 
 export function defaultUserRoot(kind: PlatformKind = hostPlatform, home = homedir()): string {
+  if (kind === 'linux') return '/var/lib/sbm';
   return isWindows(kind) ? join(localAppData(home), 'sbm') : join(home, 'Library', 'Application Support', 'sbm');
 }
 
 export function defaultSystemRoot(kind: PlatformKind = hostPlatform, base = defaultUserRoot(kind)): string {
+  if (kind === 'linux') return '/var/lib/sbm';
   return isWindows(kind) ? base : '/Library/Application Support/sbm';
 }
 
 // Windows has no boot-time registration without administrator rights, so
 // "boot startup" is the per-user Startup folder and begins at sign-in.
 export function defaultBootDir(kind: PlatformKind = hostPlatform, home = homedir()): string {
+  if (kind === 'linux') return '/etc/systemd/system';
   return isWindows(kind)
     ? join(roamingAppData(home), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup')
     : '/Library/LaunchDaemons';
 }
 
 export function defaultCacheRoot(kind: PlatformKind = hostPlatform, home = homedir()): string {
+  if (kind === 'linux') return '/var/cache/sbm';
   return isWindows(kind) ? join(localAppData(home), 'sbm', 'cache') : join(home, 'Library', 'Caches', 'sbm');
 }
 

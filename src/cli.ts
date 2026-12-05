@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { appendFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { externalUpgradeError, findExternalCore, useExternalCore } from './external-core';
 import { parseArgs, HELP } from './args';
 import { Paths, run, exists, selfInvocation } from './system';
 import { Service, errorMessage } from './service';
@@ -9,7 +10,7 @@ import { managedStorage, migrateStorage, registerStorage, requireOwner, withData
 import { statusText } from './status';
 import { manageRoute } from './routes';
 import { backupConfig, restoreConfig } from './backup';
-import { isMacos, isPrivileged, isWindows } from './platform';
+import { hostPlatform, isMacos, isPrivileged, isWindows } from './platform';
 import { WindowsUserHost } from './hosts/windows';
 
 async function elevate(argv: string[]): Promise<number> {
@@ -72,9 +73,10 @@ async function main(): Promise<number> {
   const args = parseArgs(raw);
   if (args.command === 'help') { console.log(HELP); return 0; }
   if (args.command === 'version') { console.log('0.1.1'); return 0; }
-  if (!isMacos() && !isWindows()) throw new Error('sbm supports macOS and Windows only.');
   if (!['arm64', 'x64'].includes(process.arch)) throw new Error(`Unsupported architecture: ${process.arch}.`);
-  if (args.command === 'install') releaseEndpoint(args.value);
+  const installing = args.command === 'install' || args.command === 'upgrade';
+  if (installing) releaseEndpoint(args.value);
+  if (hostPlatform === 'linux' && args.command !== 'status' && !isPrivileged()) return elevate(raw);
   let storage = await managedStorage();
   let paths = storage.paths;
   let service = new Service(paths, run);
@@ -84,12 +86,35 @@ async function main(): Promise<number> {
     return 0;
   }
   requireOwner(storage.owner);
+  if (!storage.legacy && (installing || args.command === 'start')) {
+    const external = await findExternalCore(paths);
+    if (!external && args.command === 'install' && await exists(paths.managedCore)) {
+      const version = await service.version();
+      if (!args.value || args.value.replace(/^v/, '') === version) {
+        console.log(`Using installed sing-box ${version} at ${paths.managedCore}.`);
+        return 0;
+      }
+    }
+    if (external && args.command === 'upgrade') throw externalUpgradeError(external);
+    if (external && (installing || !paths.externalCore)) {
+      await paths.prepare();
+      const message = await withDataLock(paths, storage.owner, async () => {
+        const current = await findExternalCore(paths);
+        if (!current) return;
+        return useExternalCore(service, current, installing ? args.value : undefined);
+      });
+      if (message) {
+        console.log(message);
+        if (installing) return 0;
+      }
+    }
+  }
   const bootLabel = isWindows() ? 'Start at sign-in' : 'Boot startup';
   if (storage.legacy && !isPrivileged()) {
     console.log('A one-time administrator authorization is needed to move sbm files into your user Library.');
     console.log('Migration pauses and restarts a running sing-box service and can disconnect remote sessions. Use local access or an independent connection.');
   }
-  if (args.command === 'install' && !isPrivileged()) {
+  if (installing && !isPrivileged()) {
     return withPreparedInstall(args.value, async directory => {
       if (storage.legacy) return elevate(['__install-prepared', directory]);
       await paths.prepare();
@@ -114,17 +139,25 @@ async function main(): Promise<number> {
     if (args.command === 'disable' && !await service.bootEnabled()) { console.log(`${bootLabel} disabled. Current running state unchanged.`); return 0; }
   }
   const pauseSetup = args.command === 'pause' && !await service.routingPauseReady();
-  if (pauseSetup) console.log(isWindows()
+  if (pauseSetup) console.log(!isMacos()
     ? 'One-time routing pause setup restarts sing-box. Later Pause/Start switches do not restart it.'
     : 'One-time routing pause setup requires a service restart. Future Pause/Start switches need no administrator password.');
   const protectedAction = ['start', 'enable', 'disable'].includes(args.command) || pauseSetup || args.command === 'config' && args.configAction === 'restore';
   if (protectedAction && !isPrivileged()) return elevate(raw);
   if (isMacos() && isPrivileged()) await preparePrivileged(service, storage.owner, storage.legacy);
-  else if (args.command !== 'install' && !await exists(paths.base)) throw new Error('No saved configuration. Run sbm install and sbm start --config <file> first.');
-  if (args.command === 'install') await paths.prepare();
+  else if (!installing && !await exists(paths.base)) throw new Error('No saved configuration. Run sbm install and sbm start --config <file> first.');
+  if (installing) await paths.prepare();
   await withDataLock(paths, storage.owner, async () => {
     switch (args.command) {
-      case 'install': console.log(await install(service, args.value)); break;
+      case 'upgrade':
+      case 'install': {
+        if (args.command === 'upgrade') {
+          const external = await findExternalCore(paths);
+          if (external) throw externalUpgradeError(external);
+        }
+        console.log(await install(service, args.value));
+        break;
+      }
       case 'start': console.log(await service.start(args.value)); break;
       case 'pause':
         if (pauseSetup) await service.prepareRoutingPause();

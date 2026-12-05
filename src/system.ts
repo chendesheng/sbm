@@ -1,7 +1,8 @@
+import { existsSync, readFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { mkdir, chmod, open, writeFile, rename, rm, access, readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, isAbsolute, join } from 'node:path';
 import { homedir } from 'node:os';
 import { coreName, defaultBootDir, defaultSystemRoot, defaultUserRoot, hostPlatform, isWindows, runStateName, startupScriptName, type PlatformKind } from './platform';
 
@@ -64,7 +65,16 @@ export class Paths {
   static macos(base: string, bootDir: string, label = LABEL): Paths {
     return new Paths(base, bootDir, label, 'system', base, 'macos');
   }
-  get core() { return join(this.base, 'bin', coreName(this.kind)); }
+  get managedCore() { return join(this.base, 'bin', coreName(this.kind)); }
+  get coreRecord() { return join(this.base, 'bin', 'external-core.json'); }
+  get externalCore(): string | undefined {
+    if (!existsSync(this.coreRecord)) return;
+    const path = JSON.parse(readFileSync(this.coreRecord, 'utf8')) as string;
+    if (typeof path !== 'string' || !isAbsolute(path) || basename(path).toLowerCase() !== coreName(this.kind) || path === this.managedCore)
+      throw new Error('Invalid external sing-box path.');
+    return path;
+  }
+  get core() { return this.externalCore ?? this.managedCore; }
   get config() { return join(this.base, 'config.json'); }
   get plist() { return join(this.systemBase, isWindows(this.kind) ? 'service.json' : 'service.plist'); }
   get registration() { return join(this.systemBase, 'owner.json'); }

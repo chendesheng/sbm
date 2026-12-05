@@ -15,7 +15,7 @@ afterEach(async () => {
 });
 async function fixture() {
   const base = await mkdtemp(join(tmpdir(), 'sbm-routing-')); folders.push(base);
-  const paths = new Paths(base, join(base, 'boot')); await paths.prepare();
+  const paths = Paths.macos(base, join(base, 'boot')); await paths.prepare();
   let mode = 'Global', closes = 0, failPatch = false, ignorePatch = false, failClose = false;
   const requests: string[] = [];
   const server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {

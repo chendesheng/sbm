@@ -18,7 +18,7 @@ export async function statusText(service: Service, legacy = false): Promise<stri
   const routing = state.pid ? await service.routingPaused().catch(() => undefined) : false;
   const stateLabel = state.pid
     ? routing === undefined ? 'running (routing unknown)' : routing ? 'paused (direct routing; core running)' : 'running'
-    : state.loaded ? state.state : 'paused';
+    : state.loaded || state.state === 'failed' ? state.state : 'paused';
   const unavailable = legacy ? 'unavailable (one-time storage migration required)' : 'unavailable (private to the service owner)';
   const bootLabel = isWindows(paths.kind) ? 'Start at sign-in' : 'Boot startup';
   const core = await readable(async () => await exists(paths.core) ? service.version() : 'not installed', unavailable);
@@ -30,6 +30,7 @@ export async function statusText(service: Service, legacy = false): Promise<stri
   catch { size = 'unavailable'; }
   return [
     `Core: ${core}`,
+    ...(paths.externalCore ? [`External executable: ${paths.externalCore}`] : []),
     `State: ${stateLabel}${state.pid ? ` (PID ${state.pid})` : ''}`,
     `${bootLabel}: ${(await service.bootEnabled()) ? 'enabled' : 'disabled'}`,
     `Config: ${paths.config}${saved}`,

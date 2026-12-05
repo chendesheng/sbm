@@ -1,4 +1,5 @@
-import { describe, test, expect, afterEach } from 'bun:test';
+import * as externalCore from '../src/external-core';
+import { describe, test, expect, afterEach, spyOn } from 'bun:test';
 import { mkdtemp, mkdir, open, readFile, writeFile, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -18,7 +19,7 @@ const fail = (stderr: string): Result => ({ code: 1, stdout: '', stderr });
 
 async function fixture() {
   const base = await mkdtemp(join(tmpdir(), 'sbm-test-')); directories.push(base);
-  const paths = new Paths(join(base, 'app & data'), join(base, 'boot'));
+  const paths = Paths.macos(join(base, 'app & data'), join(base, 'boot'));
   await paths.prepare();
   const calls: string[][] = [];
   let loaded = false, pid = 0, launches = 0, rejectLaunches = 0;
@@ -63,8 +64,8 @@ async function releaseFixture(f: Awaited<ReturnType<typeof fixture>>, version = 
   return { metadata, fetcher, downloader, bytes };
 }
 describe('arguments', () => {
-  test('upgrade is exactly the install alias', () => {
-    expect(parseArgs(['upgrade', '--version', '1.14.4'])).toEqual(parseArgs(['install', '--version', '1.14.4']));
+  test('upgrade retains its operation and accepts the same version option', () => {
+    expect(parseArgs(['upgrade', '--version', '1.14.4'])).toEqual({ command: 'upgrade', value: '1.14.4' });
   });
   test('rejects removed and malformed commands', () => {
     for (const args of [['stop'], ['logs'], ['start', '--config'], ['pause', '--config', 'a'], ['install', '--config', 'a']]) expect(() => parseArgs(args)).toThrow();
@@ -164,7 +165,7 @@ describe('installation', () => {
   test('a paused user-owned core updates without authorization', async () => {
     const f = await fixture(); const release = await releaseFixture(f);
     let authorizations = 0;
-    const code = await withPreparedInstall(undefined, directory => activatePreparedAsUser(f.service, directory, { uid: process.getuid!(), gid: process.getgid!() }, async () => { authorizations++; return 1; }, 'arm64'), release.fetcher, 'arm64', release.downloader, f.service.runner, join(f.base, 'cache'));
+    const code = await withPreparedInstall(undefined, directory => activatePreparedAsUser(f.service, directory, { uid: process.getuid!(), gid: process.getgid!() }, async () => { authorizations++; return 1; }, 'arm64'), release.fetcher, 'arm64', release.downloader, f.service.runner, join(f.base, 'cache'), {}, 'macos');
     expect(code).toBe(0); expect(authorizations).toBe(0);
     expect(await f.service.version()).toBe('1.1.0');
     expect((await f.service.state()).loaded).toBe(false);
@@ -177,7 +178,7 @@ describe('installation', () => {
       authorizations++;
       await withLock(f.paths, async () => {}, 100);
       return 1;
-    }, 'arm64'), release.fetcher, 'arm64', release.downloader, f.service.runner, join(f.base, 'cache'));
+    }, 'arm64'), release.fetcher, 'arm64', release.downloader, f.service.runner, join(f.base, 'cache'), {}, 'macos');
     expect(code).toBe(1); expect(authorizations).toBe(1);
     expect(await f.service.version()).toBe('1.0.0'); expect(f.launches).toBe(1);
   });
@@ -185,13 +186,13 @@ describe('installation', () => {
     const f = await fixture(); const release = await releaseFixture(f, '1.0.0');
     await f.service.start();
     let authorizations = 0;
-    await withPreparedInstall(undefined, directory => activatePreparedAsUser(f.service, directory, { uid: process.getuid!(), gid: process.getgid!() }, async () => { authorizations++; return 1; }, 'arm64'), release.fetcher, 'arm64', release.downloader, f.service.runner, join(f.base, 'cache'));
+    await withPreparedInstall(undefined, directory => activatePreparedAsUser(f.service, directory, { uid: process.getuid!(), gid: process.getgid!() }, async () => { authorizations++; return 1; }, 'arm64'), release.fetcher, 'arm64', release.downloader, f.service.runner, join(f.base, 'cache'), {}, 'macos');
     expect(authorizations).toBe(0); expect(f.launches).toBe(1);
   });
   test('reuses the verified cache after a cancelled administrator request', async () => {
     const f = await fixture(); const release = await releaseFixture(f); let downloads = 0;
     const downloader: Downloader = async (url, destination) => { downloads++; await release.downloader(url, destination); };
-    const prepare = (code: number) => withPreparedInstall(undefined, async () => code, release.fetcher, 'arm64', downloader, f.service.runner, join(f.base, 'cache'));
+    const prepare = (code: number) => withPreparedInstall(undefined, async () => code, release.fetcher, 'arm64', downloader, f.service.runner, join(f.base, 'cache'), {}, 'macos');
     expect(await prepare(1)).toBe(1);
     expect(await prepare(0)).toBe(0);
     expect(downloads).toBe(1);
@@ -200,7 +201,7 @@ describe('installation', () => {
     const f = await fixture(); const release = await releaseFixture(f); let downloads = 0;
     const cache = join(f.base, 'cache');
     const downloader: Downloader = async (url, destination) => { downloads++; await release.downloader(url, destination); };
-    const prepare = () => withPreparedInstall(undefined, async () => {}, release.fetcher, 'arm64', downloader, f.service.runner, cache);
+    const prepare = () => withPreparedInstall(undefined, async () => {}, release.fetcher, 'arm64', downloader, f.service.runner, cache, {}, 'macos');
     await prepare();
     const cached = join(cache, 'sing-box-1.1.0-darwin-arm64', `${release.metadata.assets[0].digest.slice(7)}.tar.gz`);
     await writeFile(cached, 'corrupt');
@@ -212,7 +213,7 @@ describe('installation', () => {
     let downloads = 0;
     for (const release of [first, second]) {
       const downloader: Downloader = async (url, destination) => { downloads++; await release.downloader(url, destination); };
-      await withPreparedInstall(undefined, async () => {}, release.fetcher, 'arm64', downloader, f.service.runner, join(f.base, 'cache'));
+      await withPreparedInstall(undefined, async () => {}, release.fetcher, 'arm64', downloader, f.service.runner, join(f.base, 'cache'), {}, 'macos');
     }
     expect(downloads).toBe(2);
   });
@@ -228,7 +229,7 @@ describe('installation', () => {
       expect(f.calls.some(args => args[1] === 'version' && args[0].startsWith(stage))).toBe(true);
       expect(await readFile(f.paths.core, 'utf8')).toBe('1.0.0');
       return 1; // sudo cancelled, so activation never runs
-    }, release.fetcher, 'arm64', downloader, f.service.runner, join(f.base, 'cache'));
+    }, release.fetcher, 'arm64', downloader, f.service.runner, join(f.base, 'cache'), {}, 'macos');
     expect(code).toBe(1); expect(events).toEqual(['download', 'sudo']);
     expect(await exists(directory)).toBe(false);
     expect(await f.service.version()).toBe('1.0.0'); expect(f.launches).toBe(0);
@@ -236,7 +237,7 @@ describe('installation', () => {
   test('failed verification never requests elevation', async () => {
     const f = await fixture(); const release = await releaseFixture(f); let elevated = false;
     const corrupt: Downloader = async (_url, destination) => { await writeFile(destination, 'corrupt'); };
-    await expect(withPreparedInstall(undefined, async () => { elevated = true; }, release.fetcher, 'arm64', corrupt, f.service.runner, join(f.base, 'cache'))).rejects.toThrow('SHA-256 mismatch');
+    await expect(withPreparedInstall(undefined, async () => { elevated = true; }, release.fetcher, 'arm64', corrupt, f.service.runner, join(f.base, 'cache'), {}, 'macos')).rejects.toThrow('SHA-256 mismatch');
     expect(elevated).toBe(false); expect(await f.service.version()).toBe('1.0.0');
   });
   test('activation rechecks the downloaded bytes before changing the core', async () => {
@@ -244,7 +245,7 @@ describe('installation', () => {
     await expect(withPreparedInstall(undefined, async directory => {
       await writeFile(join(directory, 'release.tar.gz'), 'changed after verification');
       return activatePreparedInstall(f.service, directory, 'arm64');
-    }, release.fetcher, 'arm64', release.downloader, f.service.runner, join(f.base, 'cache'))).rejects.toThrow('SHA-256 mismatch');
+    }, release.fetcher, 'arm64', release.downloader, f.service.runner, join(f.base, 'cache'), {}, 'macos')).rejects.toThrow('SHA-256 mismatch');
     expect(await f.service.version()).toBe('1.0.0'); expect(f.launches).toBe(0);
   });
   test('selects architecture and refuses unverified releases', () => {
@@ -253,6 +254,7 @@ describe('installation', () => {
     expect(() => selectAsset({ tag_name: 'v1.0.0', draft: false, prerelease: false, assets: [] }, 'ia32')).toThrow('architecture');
   });
   test('fresh install succeeds without a saved configuration or starting a service', async () => {
+    using lookup = spyOn(externalCore, 'findExternalCore').mockResolvedValue(undefined);
     const f = await fixture(); await rm(f.paths.core); await rm(f.paths.config); const release = await releaseFixture(f);
     await install(f.service, undefined, release.fetcher, 'arm64', release.downloader, join(f.base, 'cache'));
     expect(await f.service.version()).toBe('1.1.0'); expect(f.launches).toBe(0);

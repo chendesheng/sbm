@@ -11,7 +11,7 @@ const dirs: string[] = [];
 afterEach(async () => { for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true }); });
 async function fixture(running = false) {
   const root = await mkdtemp(join(tmpdir(), 'sbm-backup-')); dirs.push(root);
-  const p = new Paths(join(root, 'managed'), join(root, 'boot')); await p.prepare();
+  const p = Paths.macos(join(root, 'managed'), join(root, 'boot')); await p.prepare();
   await mkdir(p.bootDir, { recursive: true });
   await writeFile(p.core, 'core');
   await writeFile(join(p.base, 'direct.json'), '{"version":1,"rules":[]}');

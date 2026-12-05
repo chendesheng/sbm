@@ -1,12 +1,12 @@
 import { lstat, readdir } from 'node:fs/promises';
 import { join, isAbsolute } from 'node:path';
 import { checked, run } from './system';
-import { defaultCacheRoot as platformCacheRoot, isWindows } from './platform';
+import { defaultCacheRoot as platformCacheRoot, isMacos } from './platform';
 
 export function defaultCacheRoot() { return platformCacheRoot(); }
 
 export async function statusCacheRoot(): Promise<string> {
-  if (isWindows()) return defaultCacheRoot();
+  if (!isMacos()) return defaultCacheRoot();
   // sudo replaces HOME; report the cache used by the original install caller.
   if (process.getuid?.() === 0 && process.env.SUDO_USER) {
     const output = await checked(run, ['/usr/bin/dscl', '.', '-read', `/Users/${process.env.SUDO_USER}`, 'NFSHomeDirectory']);

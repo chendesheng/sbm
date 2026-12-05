@@ -1,3 +1,4 @@
+import { externalUpgradeError, findExternalCore } from '../external-core';
 import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Service, errorMessage } from '../service';
@@ -89,8 +90,12 @@ export class AppController {
     const sequence = ++this.checkSequence;
     this.checking = true; this.checkFailed = false; this.publish();
     try {
+      if (await findExternalCore(this.service.paths)) {
+        if (sequence === this.checkSequence) { this.release = undefined; this.releaseVersion = undefined; }
+        return;
+      }
       const release = await this.latestRelease();
-      const selected = selectAsset(release, this.arch);
+      const selected = selectAsset(release, this.arch, this.service.paths.kind);
       // Read the core again so CLI upgrades are reflected on the next opening.
       const version = await exists(this.service.paths.core) ? await this.service.version() : 'Not installed';
       if (version !== 'Not installed') newerVersion(selected.version, version);
@@ -154,8 +159,10 @@ export class AppController {
     this.model.busy = true; this.stage('Checking for updates…');
     try {
       requireOwner(this.owner);
+      const external = await findExternalCore(this.service.paths);
+      if (external) throw externalUpgradeError(external);
       const release = this.release || await this.latestRelease();
-      const selected = selectAsset(release, this.arch);
+      const selected = selectAsset(release, this.arch, this.service.paths.kind);
       this.release = release; this.releaseVersion = selected.version;
       if (await exists(this.service.paths.core) && !newerVersion(selected.version, await this.service.version())) {
         this.alert('sing-box is already up to date.', false); return;
@@ -177,7 +184,7 @@ export class AppController {
           const label = progress.totalBytes ? `${Math.min(100, Math.floor(progress.receivedBytes * 100 / progress.totalBytes))}%` : `${(progress.receivedBytes / 1024 / 1024).toFixed(1)} MB`;
           this.stage(`Upgrading (${label})`);
         },
-      });
+      }, this.service.paths.kind);
     } catch (error) { if (!(error instanceof AuthorizationCancelled) && !this.abort.signal.aborted) this.alert(errorMessage(error), true); }
     finally { this.model.busy = false; this.stamp = -1; await this.refresh(); }
   }

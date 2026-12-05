@@ -1,4 +1,5 @@
-import { afterEach, expect, test } from 'bun:test';
+import * as externalCore from '../src/external-core';
+import { afterEach, expect, test, spyOn } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -13,7 +14,7 @@ const folders: string[] = [];
 afterEach(async () => { for (const folder of folders.splice(0)) await rm(folder, { recursive: true, force: true }); });
 async function fixture(running = false, latest = '1.1.0') {
   const root = await mkdtemp(join(tmpdir(), 'sbm-app-')); folders.push(root);
-  const paths = new Paths(join(root, 'managed'), join(root, 'boot')); await paths.prepare();
+  const paths = Paths.macos(join(root, 'managed'), join(root, 'boot')); await paths.prepare();
   await writeFile(paths.core, '1.0.0'); await writeFile(paths.config, '{}');
   const folder = `sing-box-${latest}-darwin-arm64`;
   await mkdir(join(root, folder)); await writeFile(join(root, folder, 'sing-box'), latest);
@@ -81,6 +82,7 @@ test('each menu opening checks in the background and shows only the available up
   expect(f.controller.model.canUpgrade).toBe(false);
 });
 test('equal/newer installed versions keep the update item hidden across status refresh; missing cores can be installed', async () => {
+  using lookup = spyOn(externalCore, 'findExternalCore').mockResolvedValue(undefined);
   const f = await fixture(false, '1.0.0'); await f.controller.refresh();
   await f.controller.checkForUpdates(); await f.controller.refresh();
   expect(f.controller.model.upgradeLabel).toBe('');
@@ -108,11 +110,30 @@ test('failed or invalid release checks keep the update item hidden and retry on 
   expect(f.controller.model.canUpgrade).toBe(true);
   expect(f.alerts).toEqual([]); expect(f.downloads).toBe(0);
 });
+test('the menu skips release checks and rejects upgrades for an adopted executable', async () => {
+  const f = await fixture();
+  const external = join(f.root, 'sing-box');
+  await writeFile(external, '1.14.7');
+  await writeFile(f.paths.coreRecord, JSON.stringify(external));
+  await f.controller.refresh();
+  await f.controller.checkForUpdates();
+  expect(f.controller.model.version).toBe('1.14.7');
+  expect(f.controller.model.upgradeLabel).toBe('');
+  await f.controller.upgrade();
+  expect(f.alerts.join()).toContain('externally managed');
+  expect(f.checks).toBe(0);
+  expect(f.downloads).toBe(0);
+  expect(f.authorized).toEqual([]);
+});
 test('an earlier menu request cannot overwrite the newest response', async () => {
   const f = await fixture(); await f.controller.refresh();
   const responses: ((response: Response) => void)[] = [];
-  f.fetcher = () => new Promise(resolve => { responses.push(resolve); });
-  const earlier = f.controller.checkForUpdates(), latest = f.controller.checkForUpdates();
+  const started = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  f.fetcher = () => new Promise(resolve => { started[responses.length].resolve(); responses.push(resolve); });
+  const earlier = f.controller.checkForUpdates();
+  await started[0].promise;
+  const latest = f.controller.checkForUpdates();
+  await started[1].promise;
   responses[1](Response.json(f.release)); await latest;
   responses[0](new Response('', { status: 503 })); await earlier;
   expect(f.controller.model.upgradeLabel).toBe('Upgrade to 1.1.0');
