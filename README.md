@@ -97,12 +97,13 @@ Pushing a `v*` tag whose number matches `package.json` runs the release workflow
 
 | Asset | Platform |
 | --- | --- |
-| `sbm-macos-arm64` | macOS 14 or later on Apple Silicon |
+| `sbm-macos-arm64` | CLI for macOS 14 or later on Apple Silicon |
+| `sbm-macos-arm64.dmg` | Menu bar app for macOS 14 or later on Apple Silicon |
 | `sbm-linux-x64` | x86-64 Linux with systemd, including Omarchy |
 | `sbm-windows-x64.exe` | Windows 10/11 x64 |
-| `SHA256SUMS` | SHA-256 checksums for all three binaries |
+| `SHA256SUMS` | SHA-256 checksums for the three CLIs and the DMG |
 
-The macOS binary is ad-hoc signed but not notarized, and the Windows binary is unsigned, so Gatekeeper or SmartScreen may ask for confirmation. The release contains the CLI only, not the macOS menu bar app.
+The macOS CLI and app use ad-hoc signatures. Gatekeeper may ask for confirmation because they are distributed without Apple notarization. The Windows binary is unsigned and may trigger a SmartScreen prompt.
 
 ```sh
 # macOS Apple Silicon
@@ -116,7 +117,9 @@ On Windows, download `sbm-windows-x64.exe`, verify it against `SHA256SUMS`, and 
 
 ## Menu bar app
 
-Set up the core and a saved configuration with the CLI first, then build and install the app in your user Applications folder:
+Set up the core and a saved configuration with the CLI first. Open `sbm-macos-arm64.dmg` and drag `sbm.app` into Applications.
+
+To build the app from source and install it in your user Applications folder:
 
 ```sh
 bun run build:app

@@ -1,4 +1,4 @@
-export const HELP = `sbm 0.1.1 — sing-box manager
+export const HELP = `sbm 0.1.2 — sing-box manager
 
 Usage:
   sbm install [--version <version>]  Use an installed sing-box or download a core

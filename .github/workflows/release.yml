@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Tag to build and release (for example v0.1.1)
+        description: Tag to build and release (for example v0.1.2)
         required: true
         type: string
 
@@ -107,6 +107,18 @@ jobs:
           codesign --force --sign - dist/sbm
           codesign --verify --verbose=2 dist/sbm
 
+      - name: Build and verify menu bar DMG
+        if: matrix.kind == 'macos'
+        run: bun run build:dmg
+
+      - uses: actions/upload-artifact@v7
+        if: matrix.kind == 'macos'
+        with:
+          name: sbm-macos-arm64.dmg
+          path: dist/sbm-macos-arm64.dmg
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Verify (Linux)
         if: matrix.kind == 'linux'
         run: |
@@ -156,7 +168,7 @@ jobs:
         working-directory: release
         run: |
           set -euo pipefail
-          sha256sum sbm-macos-arm64 sbm-linux-x64 sbm-windows-x64.exe > SHA256SUMS
+          sha256sum sbm-macos-arm64 sbm-macos-arm64.dmg sbm-linux-x64 sbm-windows-x64.exe > SHA256SUMS
           cat SHA256SUMS
 
       - name: Publish release
@@ -170,4 +182,4 @@ jobs:
           gh release delete "$TAG" --yes 2>/dev/null || true
           create=(--title "sbm $TAG" --verify-tag --generate-notes)
           case "$TAG" in *-*) create+=(--prerelease) ;; esac
-          gh release create "$TAG" "${create[@]}" sbm-macos-arm64 sbm-linux-x64 sbm-windows-x64.exe SHA256SUMS
+          gh release create "$TAG" "${create[@]}" sbm-macos-arm64 sbm-macos-arm64.dmg sbm-linux-x64 sbm-windows-x64.exe SHA256SUMS
