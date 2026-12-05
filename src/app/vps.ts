@@ -1,7 +1,6 @@
 import { randomBytes } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
 import { isIP } from 'node:net';
-import type { Paths } from '../system';
+import { optionalRead, type Paths } from '../system';
 
 export type VpsRequest = (url: string, options: RequestInit) => Promise<Response>;
 
@@ -19,7 +18,9 @@ export type VpsModel = {
 // loopback listener. Use the managed hosts mapping to avoid system DNS failures.
 export async function vpsOrigin(paths: Paths): Promise<string> {
   let config: { dns?: { servers?: { type?: string; predefined?: Record<string, unknown> }[] } };
-  try { config = JSON.parse(await readFile(paths.config, 'utf8')); }
+  const saved = await optionalRead(paths.config);
+  if (!saved) return 'http://vps.internal';
+  try { config = JSON.parse(saved.toString()); }
   catch (error) { if (error instanceof SyntaxError) return 'http://vps.internal'; throw error; }
   for (const server of config.dns?.servers || []) {
     if (server.type !== 'hosts') continue;
@@ -44,7 +45,7 @@ export class VpsClient {
         method: body ? 'POST' : 'GET',
         redirect: 'error', signal: controller.signal,
         headers: {
-          'User-Agent': 'sbm/0.1.2',
+          'User-Agent': 'sbm/0.1.3',
           ...(body ? { 'Content-Type': 'application/json', Origin: this.origin, 'X-CSRF-Token': token } : {}),
         },
         ...(body ? { body: JSON.stringify(body) } : {}),

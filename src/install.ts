@@ -20,7 +20,7 @@ export type PreparationOptions = {
 };
 export type Fetcher = (url: string) => Promise<Response>;
 export const fetchRelease: Fetcher = async (url) => {
-  const headers: Record<string, string> = { 'User-Agent': 'sbm/0.1.2', Accept: 'application/vnd.github+json' };
+  const headers: Record<string, string> = { 'User-Agent': 'sbm/0.1.3', Accept: 'application/vnd.github+json' };
   // CI uses a token to stay clear of the unauthenticated API rate limit.
   if (process.env.GITHUB_TOKEN) headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
   return fetch(url, { headers, signal: AbortSignal.timeout(120_000) });

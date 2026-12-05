@@ -168,6 +168,7 @@ afterEach(async () => { for (const folder of folders.splice(0)) await rm(folder,
 test('HTTP endpoint uses the managed VPS hosts address without a hardcoded server IP', async () => {
   const folder = await mkdtemp(join(tmpdir(), 'sbm-vps-origin-')); folders.push(folder);
   const paths = new Paths(folder);
+  expect(await vpsOrigin(paths)).toBe('http://vps.internal');
   await writeFile(paths.config, JSON.stringify({ dns: { servers: [
     { type: 'hosts', predefined: { 'vps.internal': ['not-an-address', '192.0.2.42'] } },
   ] } }));
