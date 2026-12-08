@@ -153,9 +153,6 @@ static BOOL menuTitleFits(NSString *title) {
     self.serviceSwitch.accessibilityLabel = @"sing-box";
     [header addSubview:self.serviceSwitch];
     self.stateItem.enabled = YES;
-    [items addItem:[NSMenuItem separatorItem]];
-    self.upgradeItem = [items addItemWithTitle:@"" action:@selector(upgrade:) keyEquivalent:@""];
-    self.upgradeItem.target = self; self.upgradeItem.enabled = NO; self.upgradeItem.hidden = YES;
     NSMenuItem *vpsSeparator = [NSMenuItem separatorItem];
     NSMenuItem *vpsHeader = [NSMenuItem sectionHeaderWithTitle:@"VPS"];
     [items addItem:vpsSeparator];
@@ -189,6 +186,8 @@ static BOOL menuTitleFits(NSString *title) {
     self.vpsItems = @[vpsSeparator, vpsHeader, self.exitItem, self.wpsItem];
     for (NSMenuItem *item in self.vpsItems) item.hidden = YES;
     [items addItem:[NSMenuItem separatorItem]];
+    self.upgradeItem = [items addItemWithTitle:@"" action:@selector(upgrade:) keyEquivalent:@""];
+    self.upgradeItem.target = self; self.upgradeItem.enabled = NO; self.upgradeItem.hidden = YES;
     self.quitItem = [items addItemWithTitle:@"Quit sbm" action:@selector(quit:) keyEquivalent:@"q"];
     self.quitItem.target = self;
     self.item.menu = items;
