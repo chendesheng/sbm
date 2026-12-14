@@ -136,13 +136,14 @@ async function main(): Promise<number> {
       }
     }
     if (args.command === 'pause' && !(await service.state()).loaded) { console.log(`sing-box paused. ${bootLabel} preserved.`); return 0; }
+    if (args.command === 'stop' && !(await service.state()).loaded) { console.log(`sing-box is not running. ${bootLabel} preserved.`); return 0; }
     if (args.command === 'disable' && !await service.bootEnabled()) { console.log(`${bootLabel} disabled. Current running state unchanged.`); return 0; }
   }
   const pauseSetup = args.command === 'pause' && !await service.routingPauseReady();
   if (pauseSetup) console.log(!isMacos()
     ? 'One-time routing pause setup restarts sing-box. Later Pause/Start switches do not restart it.'
     : 'One-time routing pause setup requires a service restart. Future Pause/Start switches need no administrator password.');
-  const protectedAction = ['start', 'enable', 'disable'].includes(args.command) || pauseSetup || args.command === 'config' && args.configAction === 'restore';
+  const protectedAction = ['start', 'stop', 'enable', 'disable'].includes(args.command) || pauseSetup || args.command === 'config' && args.configAction === 'restore';
   if (protectedAction && !isPrivileged()) return elevate(raw);
   if (isMacos() && isPrivileged()) await preparePrivileged(service, storage.owner, storage.legacy);
   else if (!installing && !await exists(paths.base)) throw new Error('No saved configuration. Run sbm install and sbm start --config <file> first.');
@@ -162,6 +163,8 @@ async function main(): Promise<number> {
       case 'pause':
         if (pauseSetup) await service.prepareRoutingPause();
         await service.pause(); console.log('Paused: all traffic routes directly; sing-box remains running.'); break;
+      case 'stop':
+        await service.stop(); console.log(`Stopped: sing-box is no longer running. ${bootLabel} preserved.`); break;
       case 'enable': await service.enable(); console.log(`${bootLabel} enabled. Current running state unchanged.`); break;
       case 'disable': await service.disable(); console.log(`${bootLabel} disabled. Current running state unchanged.`); break;
       case 'config':

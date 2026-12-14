@@ -35,12 +35,16 @@ jobs:
           ./dist/sbm start --config examples/config.json
           ./dist/sbm enable
           systemctl is-enabled --quiet sbm-sing-box.service
-          ./dist/sbm disable
           ./dist/sbm pause
           sudo ./dist/sbm status | grep -F 'State: paused (direct routing; core running)'
           ./dist/sbm start
           sudo ./dist/sbm status | grep -F 'State: running'
+          ./dist/sbm stop
+          sudo ./dist/sbm status | grep -F 'State: stopped'
+          systemctl is-enabled --quiet sbm-sing-box.service
+          ./dist/sbm start
           systemctl is-active --quiet sbm-sing-box.service
+          ./dist/sbm disable
 
       - name: Stage Linux binary
         run: install -m 0755 dist/sbm dist/sbm-linux-x64

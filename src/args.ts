@@ -5,6 +5,7 @@ Usage:
   sbm upgrade [--version <version>]  Update an sbm-managed core
   sbm start [--config <file>]        Start; optionally apply a configuration
   sbm pause                        Route all traffic directly; keep sing-box running
+  sbm stop                         Stop sing-box; keep the boot/sign-in setting
   sbm status                       Show state, version, config and log paths
   sbm enable                       Enable startup at boot/sign-in; do not start now
   sbm disable                      Disable startup; do not pause now
@@ -19,7 +20,7 @@ start can use an existing sing-box. Run sbm install to download a missing core.
 Linux uses a systemd system service. macOS uses launchd.
 Windows runs sing-box in user mode and can start it at sign-in.
 `;
-export type Command = 'install' | 'upgrade' | 'start' | 'pause' | 'status' | 'enable' | 'disable' | 'help' | 'version' | 'config';
+export type Command = 'install' | 'upgrade' | 'start' | 'pause' | 'stop' | 'status' | 'enable' | 'disable' | 'help' | 'version' | 'config';
 export type RouteArgs = { action: 'list' | 'add' | 'remove'; priority: boolean; field?: 'ip_cidr' | 'domain' | 'domain_suffix'; value?: string; outbound?: string };
 export type Args = { command: Command; value?: string; route?: RouteArgs; configAction?: 'backup' | 'restore' };
 export function parseArgs(args: string[]): Args {
@@ -47,7 +48,7 @@ export function parseArgs(args: string[]): Args {
     return { command: 'config', route };
   }
   const command = args[0];
-  if (!['install', 'upgrade', 'start', 'pause', 'status', 'enable', 'disable'].includes(command)) throw new Error(`Unknown command: ${command}. Run sbm --help.`);
+  if (!['install', 'upgrade', 'start', 'pause', 'stop', 'status', 'enable', 'disable'].includes(command)) throw new Error(`Unknown command: ${command}. Run sbm --help.`);
   if (args.length === 2 && ['--help', '-h'].includes(args[1])) return { command: 'help' };
   const option = command === 'install' || command === 'upgrade' ? '--version' : command === 'start' ? '--config' : undefined;
   if (args.length !== 1 && !(option !== undefined && args.length === 3 && args[1] === option && !!args[2] && !args[2].startsWith('--'))) throw new Error(`Invalid arguments for ${command}. Run sbm --help.`);

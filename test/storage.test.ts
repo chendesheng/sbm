@@ -121,3 +121,8 @@ test('status reads launchd directly without privileged commands and preserves re
   const denied = new Service(f.old, async () => ({ code: 1, stdout: '', stderr: 'Operation not permitted' }));
   await expect(statusText(denied)).rejects.toThrow('Cannot read launchd state');
 });
+
+test('status distinguishes a stopped service from routing pause', async () => {
+  const f = await fixture();
+  expect(await statusText(new Service(f.old, f.service.runner))).toContain('State: stopped');
+});

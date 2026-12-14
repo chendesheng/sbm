@@ -21,7 +21,7 @@ sbm start --config /path/to/your/config.json
 sudo sbm status
 ```
 
-Use a Linux-compatible sing-box configuration. The system service can open a TUN device. `sbm enable` enables startup at boot, and `sbm disable` turns boot startup off. `sbm pause` switches to direct routing and `sbm start` resumes normal routing. Use `sudo systemctl stop sbm-sing-box.service` to stop the process entirely.
+Use a Linux-compatible sing-box configuration. The system service can open a TUN device. `sbm enable` enables startup at boot, and `sbm disable` turns boot startup off. `sbm pause` switches to direct routing and `sbm start` resumes normal routing. `sbm stop` stops the process entirely and keeps boot startup unchanged.
 
 The core, config, and logs live in the private, root-owned `/var/lib/sbm` directory. Verified downloads are cached in `/var/cache/sbm`. Commands that manage these files request sudo. Plain `sbm status` can read systemd state, and `sudo sbm status` can also read the installed version and routing mode. Config backup and restore use the Arch `zip` and `unzip` packages.
 
@@ -57,7 +57,7 @@ Managed state lives under `%LOCALAPPDATA%\sbm`:
 | `run.json` | PID and image name of the detached core |
 | `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\sbm-sing-box.vbs` | Hidden sign-in launcher written by `enable` |
 
-`install` selects the official `sing-box-<version>-windows-amd64.zip` release, verifies its published SHA-256 digest, and extracts `sing-box.exe` with the built-in `tar.exe`. `start` launches the core detached, records its PID, and keeps the CLI non-blocking. `pause` and `start` switch routing through the prepared Clash API exactly as on macOS, without restarting the core. `enable` writes a hidden `wscript` launcher to the user's Startup folder, so "boot startup" begins at sign-in; `disable` removes it. Updating a running core stops and restarts only the invoking user's process, without authorization.
+`install` selects the official `sing-box-<version>-windows-amd64.zip` release, verifies its published SHA-256 digest, and extracts `sing-box.exe` with the built-in `tar.exe`. `start` launches the core detached, records its PID, and keeps the CLI non-blocking. `pause` and `start` switch routing through the prepared Clash API exactly as on macOS, without restarting the core; `stop` terminates the detached core. `enable` writes a hidden `wscript` launcher to the user's Startup folder, so "boot startup" begins at sign-in; `disable` removes it. Updating a running core stops and restarts only the invoking user's process, without authorization.
 
 The official archive also ships `libcronet.dll`; sbm currently installs only `sing-box.exe`. A configuration that uses the bundled cronet outbound must copy that DLL into `bin\` beside the core.
 
@@ -156,6 +156,7 @@ sbm start --config /path/to/config.json
 sbm start                        # Use the saved copy; already running is a successful no-op
 sbm status                       # Version, PID/state, boot setting, config/log locations, cache folder and size
 sbm pause                        # Direct traffic and DNS; keep the core running
+sbm stop                         # Stop the running core; keep the boot startup setting
 sbm enable                       # Enable boot startup; do not start now
 sbm disable                      # Disable boot startup; do not pause now
 sbm config route list [--priority]
@@ -169,7 +170,7 @@ sbm config restore --file /path/to/sbm-backup.zip
 
 `status`, route listing/editing, and configuration backup run without sudo. The core and managed data belong to your user under `~/Library/Application Support/sbm/`. Installing or updating a stopped core also needs no sudo; updating a running core requests authorization to restart the system service. A same-version install does not request authorization. Run commands without a `sudo` prefix so downloads remain unprivileged. Progress messages identify each stage; downloads use the shared streaming JavaScript downloader instead of a curl subprocess.
 
-Starting a stopped system service, setting up routing pause for the first time, changing boot registration, and restoring a backup still request sudo when needed. After setup, `pause` and an already-running plain `start` switch routing without elevation. An already-stopped `pause` and already-disabled `disable` return without elevation. Cancelling authorization leaves the requested operation unapplied. Boot startup defaults to disabled. There is no `stop` or `logs` command.
+Starting a stopped system service, stopping a running one, setting up routing pause for the first time, changing boot registration, and restoring a backup still request sudo when needed. After setup, `pause` and an already-running plain `start` switch routing without elevation. A `stop` on an already-stopped service, an already-stopped `pause`, and an already-disabled `disable` return without elevation. Cancelling authorization leaves the requested operation unapplied. Boot startup defaults to disabled. There is no `logs` command.
 
 `start` **never** installs or upgrades a core. For a downloaded core, run `install` first. The first start requires `--config`; afterwards plain `start` uses the saved configuration. With `--config`, sbm validates an exact snapshot, saves it as `config.json`, and restarts a running instance. It always manages one instance. The source file remains untouched; later source edits require another `start --config`. Invalid configurations leave the running service unchanged. Failed startup restores the previous config and previous active state; a rollback failure is reported explicitly.
 
@@ -181,7 +182,7 @@ To keep a private zone using its authoritative server during Pause, place an exp
 
 The first Pause prepares the saved JSON configuration and restarts the service once with administrator authorization. Setup adds highest-priority mode rules, a direct outbound with a local DNS resolver, and a loopback-only Clash API protected by a secret. Existing controller addresses must bind to `127.0.0.1` or `::1`; an existing secret is preserved. The previous configuration is retained in `config.json.previous`. Later Pause/Start operations use the API with a timeout, verify the applied mode, and never fall back to stopping the service when the API fails. Importing a different configuration may require setup again. JSONC configurations must first be converted to JSON to enable routing pause.
 
-`enable` and `disable` only change boot registration. Pause no longer disables a running service: a routing-paused core still needs authorization for upgrades. Across a reboot, the mode follows sing-box's configured mode-cache behavior; use `start` to return to normal routing. With boot startup disabled, the service will not start on reboot.
+`enable` and `disable` only change boot registration. `stop` terminates the running core and leaves boot registration unchanged; use `pause` to keep the core running with direct routing. Pause no longer disables a running service: a routing-paused core still needs authorization for upgrades. Across a reboot, the mode follows sing-box's configured mode-cache behavior; use `start` to return to normal routing. With boot startup disabled, the service will not start on reboot.
 
 When a download is needed, `install` and `upgrade` look up the official release through GitHub's API, stream the native macOS archive using JavaScript fetch, verify its published SHA-256 digest and reported core version, and check the saved configuration before replacing the core. Downloads and redirects must use HTTPS, with timeouts and partial-file cleanup. Releases without a published SHA-256 digest are rejected. The same installed version leaves the service and installed files unchanged. Release metadata is checked each time, but a checksum-valid cached archive is reused without downloading the binary again. A running service is restarted after replacement; a stopped service stays stopped, and direct routing mode is retained across a running upgrade. Failed activation restores the previous binary and active state. Downloads and validation occur before stopping the old core. After sudo, installation rechecks a private snapshot of the archive and validates the saved configuration before replacing anything. Cancelling sudo removes the temporary handoff files and leaves managed state unchanged; the verified archive stays cached for the next attempt. Network/API rate-limit failures leave the installation unchanged. No GitHub token is required or read.
 

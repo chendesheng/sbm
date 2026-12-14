@@ -67,8 +67,9 @@ describe('arguments', () => {
   test('upgrade retains its operation and accepts the same version option', () => {
     expect(parseArgs(['upgrade', '--version', '1.14.4'])).toEqual({ command: 'upgrade', value: '1.14.4' });
   });
-  test('rejects removed and malformed commands', () => {
-    for (const args of [['stop'], ['logs'], ['start', '--config'], ['pause', '--config', 'a'], ['install', '--config', 'a']]) expect(() => parseArgs(args)).toThrow();
+  test('accepts stop and rejects removed and malformed commands', () => {
+    expect(parseArgs(['stop'])).toEqual({ command: 'stop', value: undefined });
+    for (const args of [['logs'], ['stop', '--config', 'a'], ['start', '--config'], ['pause', '--config', 'a'], ['install', '--config', 'a']]) expect(() => parseArgs(args)).toThrow();
     expect(parseArgs(['start'])).toEqual({ command: 'start', value: undefined });
   });
 });
