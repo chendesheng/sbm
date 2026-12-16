@@ -54,7 +54,14 @@ await writeFile(paths.config, JSON.stringify({
     { type: 'direct', tag: 'dns', listen: '127.0.0.1', listen_port: dnsPort, override_address: '127.0.0.1', override_port: 53 },
   ],
   outbounds: [{ type: 'direct', tag: 'normal' }],
-  route: { default_domain_resolver: 'local', rules: [{ inbound: 'dns', action: 'hijack-dns' }, { action: 'reject' }] },
+  route: {
+    default_domain_resolver: 'local',
+    rules: [
+      { inbound: 'dns', action: 'hijack-dns' },
+      { ip_cidr: ['100.96.0.0/24'], action: 'route', outbound: 'normal', override_address: '127.0.0.1' },
+      { action: 'reject' },
+    ],
+  },
   dns: {
     servers: [{ type: 'local', tag: 'local' }, { type: 'hosts', tag: 'static', predefined: { 'sbm-route-check.invalid': ['192.0.2.10'] } }],
     rules: [{ server: 'static', preferred_by: 'static' }, { action: 'predefined', rcode: 'REFUSED' }],
@@ -115,6 +122,7 @@ try {
   if (!ready) throw new Error(`Core did not start: ${log}`);
   const pid = child.pid;
   if ((await request('127.0.0.1')).code === 0) throw new Error('Normal routing should reject the request');
+  if ((await request('100.96.0.1')).stdout !== 'direct routing works') throw new Error('Normal routing did not use the internal route');
   if (((await dnsQuery('sbm-unlisted.invalid'))[3] & 15) !== 5) throw new Error('Normal DNS should refuse the query');
   await checkHostRecord();
   await checkPrivateRecord();
@@ -123,7 +131,7 @@ try {
   privateName = 'added-while-paused.devices.test';
   await checkPrivateRecord();
   if (!await service.routingPaused()) throw new Error('Pause was not reflected in status');
-  for (const host of ['127.0.0.1', 'localhost']) {
+  for (const host of ['127.0.0.1', 'localhost', '100.96.0.1']) {
     const result = await request(host);
     if (result.code || result.stdout !== 'direct routing works') throw new Error(`Paused direct request failed: ${result.stderr} ${log}`);
   }
@@ -137,7 +145,7 @@ try {
   if ((await request('127.0.0.1')).code === 0) throw new Error('Resume did not restore routing');
   if (((await dnsQuery('sbm-unlisted.invalid'))[3] & 15) !== 5) throw new Error('Resume did not restore DNS');
   if (child.pid !== pid || child.exitCode !== null) throw new Error('Pause/Start changed the core process');
-  console.log('PASS: real sing-box routing and DNS switch direct and back; static A/AAAA survive; private DNS reaches its server including a name added while paused; same PID, no lifecycle commands or authorization.');
+  console.log('PASS: real sing-box routing and DNS switch direct and back; internal route survives Pause; static A/AAAA survive; private DNS reaches its server including a name added while paused; same PID, no lifecycle commands or authorization.');
 } finally {
   child.kill(); await exited; target.close(); authoritative.close(); await rm(base, { recursive: true, force: true });
 }

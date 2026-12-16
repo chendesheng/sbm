@@ -6,6 +6,7 @@ import { atomicWrite, optionalRead, type Paths } from './system';
 export const PAUSED_MODE = 'sbm-direct';
 const DIRECT = 'sbm-pause-direct';
 const DNS = 'sbm-pause-dns';
+const INTERNAL_CIDR = '100.96.0.0/24';
 type Config = Record<string, any>;
 const setupError = 'Routing pause is not configured. Use Pause once to authorize its setup.';
 
@@ -21,9 +22,43 @@ function controller(config: Config): { url: string; secret: string } {
   }
   return { url: `http://${api.external_controller}`, secret: api.secret || '' };
 }
-function routeRules() {
+function ipv4Range(cidr: unknown): [number, number] | undefined {
+  if (typeof cidr !== 'string') return undefined;
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:\/(\d{1,2}))?$/.exec(cidr.trim());
+  if (!match) return undefined;
+  const octets = match.slice(1, 5).map(Number);
+  if (octets.some(part => part > 255)) return undefined;
+  const bits = match[5] === undefined ? 32 : Number(match[5]);
+  if (bits > 32) return undefined;
+  const value = ((octets[0] << 24) | (octets[1] << 16) | (octets[2] << 8) | octets[3]) >>> 0;
+  const size = 2 ** (32 - bits);
+  const start = Math.floor(value / size) * size;
+  return [start, start + size - 1];
+}
+const INTERNAL_RANGE = ipv4Range(INTERNAL_CIDR)!;
+function intersectsInternal(cidr: unknown): boolean {
+  const range = ipv4Range(cidr);
+  return !!range && range[0] <= INTERNAL_RANGE[1] && range[1] >= INTERNAL_RANGE[0];
+}
+function pauseRouteRules(config: Config): Config[] {
+  // Keep configured routes for the private internal network active in Pause
+  // instead of sending that traffic through the direct override.
+  const rules: Config[] = config.route?.rules || [];
+  return rules.flatMap((rule: Config) => {
+    if (!rule || typeof rule !== 'object' || Array.isArray(rule) || rule.clash_mode) return [];
+    const cidrs = typeof rule.ip_cidr === 'string' ? [rule.ip_cidr]
+      : Array.isArray(rule.ip_cidr) ? rule.ip_cidr : [];
+    const internal = cidrs.filter(intersectsInternal);
+    if (!internal.length) return [];
+    const copy: Config = internal.length === cidrs.length ? { ...rule }
+      : { ...rule, ip_cidr: Array.isArray(rule.ip_cidr) ? internal : internal[0] };
+    return [{ ...copy, clash_mode: PAUSED_MODE }];
+  });
+}
+function routeRules(config: Config, preserveInternal = true) {
   return [
     { clash_mode: PAUSED_MODE, port: 53, action: 'hijack-dns' },
+    ...(preserveInternal ? pauseRouteRules(config) : []),
     { clash_mode: PAUSED_MODE, action: 'route', outbound: DIRECT },
   ];
 }
@@ -36,9 +71,19 @@ function pauseDnsRules(config: Config): Config[] {
     clash_mode: PAUSED_MODE, preferred_by: server.tag, action: 'route', server: server.tag,
   })), dnsRule()];
 }
+function same(value: unknown, expected: unknown): boolean {
+  if (Array.isArray(expected)) return Array.isArray(value) && value.length === expected.length
+    && expected.every((item, index) => same(value[index], item));
+  if (expected && typeof expected === 'object') {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+    const keys = Object.keys(expected);
+    return Object.keys(value).length === keys.length
+      && keys.every(key => same((value as Config)[key], (expected as Config)[key]));
+  }
+  return value === expected;
+}
 function matches(value: Config | undefined, expected: Config): boolean {
-  return !!value && Object.keys(value).length === Object.keys(expected).length
-    && Object.keys(expected).every(key => value[key] === expected[key]);
+  return !!value && same(value, expected);
 }
 function dnsRulesOffset(config: Config, rules: Config[]): number {
   const existing: Config[] = config.dns?.rules || [];
@@ -47,14 +92,23 @@ function dnsRulesOffset(config: Config, rules: Config[]): number {
   const offset = existing.findIndex(rule => rule.clash_mode === PAUSED_MODE);
   return offset >= 0 && rules.every((rule, index) => matches(existing[offset + index], rule)) ? offset : -1;
 }
-function preparedWithDnsRules(config: Config, rules: Config[]): boolean {
-  return routeRules().every((rule, index) => matches(config.route?.rules?.[index], rule))
-    && dnsRulesOffset(config, rules) >= 0
+function routeRulesMatch(config: Config, rules: Config[]): boolean {
+  return rules.every((rule, index) => matches(config.route?.rules?.[index], rule));
+}
+function preparedWith(config: Config, route: Config[], dns: Config[]): boolean {
+  return routeRulesMatch(config, route)
+    && dnsRulesOffset(config, dns) >= 0
     && !!config.outbounds?.some((x: Config) => matches(x, { type: 'direct', tag: DIRECT, domain_resolver: DNS }))
     && !!config.dns?.servers?.some((x: Config) => matches(x, { type: 'local', tag: DNS }));
 }
-export function isPrepared(config: Config): boolean { return preparedWithDnsRules(config, pauseDnsRules(config)); }
-function isLegacyPrepared(config: Config): boolean { return preparedWithDnsRules(config, [dnsRule()]); }
+export function isPrepared(config: Config): boolean {
+  return preparedWith(config, routeRules(config), pauseDnsRules(config));
+}
+function isLegacyPrepared(config: Config): boolean {
+  if (isPrepared(config)) return false;
+  return [routeRules(config), routeRules(config, false)].some(route =>
+    [pauseDnsRules(config), [dnsRule()]].some(dns => preparedWith(config, route, dns)));
+}
 export async function routingPauseReady(paths: Paths, allowLegacy = false): Promise<boolean> {
   let config: Config;
   try { config = JSON.parse(await readFile(paths.config, 'utf8')); }
@@ -76,8 +130,14 @@ export async function prepareRoutingConfig(paths: Paths): Promise<string> {
   if (isPrepared(config)) { controller(config); return JSON.stringify(config, null, 2) + '\n'; }
   if (isLegacyPrepared(config)) {
     controller(config);
-    const offset = dnsRulesOffset(config, [dnsRule()]);
-    config.dns.rules = [...config.dns.rules.slice(0, offset), ...pauseDnsRules(config), ...config.dns.rules.slice(offset + 1)];
+    const route = routeRules(config);
+    if (!routeRulesMatch(config, route)) {
+      config.route.rules = [...route, ...config.route.rules.slice(2)];
+    }
+    if (dnsRulesOffset(config, pauseDnsRules(config)) < 0) {
+      const offset = dnsRulesOffset(config, [dnsRule()]);
+      config.dns.rules = [...config.dns.rules.slice(0, offset), ...pauseDnsRules(config), ...config.dns.rules.slice(offset + 1)];
+    }
     return JSON.stringify(config, null, 2) + '\n';
   }
   if (JSON.stringify(config).includes(`"clash_mode":"${PAUSED_MODE}"`) || config.outbounds?.some((x: Config) => x.tag === DIRECT)
@@ -89,7 +149,7 @@ export async function prepareRoutingConfig(paths: Paths): Promise<string> {
   controller(config);
   api.secret ||= crypto.randomUUID();
   config.route ??= {};
-  config.route.rules = [...routeRules(), ...(config.route.rules || [])];
+  config.route.rules = [...routeRules(config), ...(config.route.rules || [])];
   config.dns ??= {};
   if (!config.dns.servers?.length) config.route.default_domain_resolver ??= DNS;
   // Preserve the implicit first-server default when adding our resolver.

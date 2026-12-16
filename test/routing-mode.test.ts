@@ -50,6 +50,7 @@ test('setup puts direct traffic and DNS ahead of existing rules and preserves no
   expect(config.dns.rules.slice(1)).toEqual(f.original.dns.rules);
   expect(config.dns.servers[0]).toEqual(f.original.dns.servers[0]);
   expect(config.route.rules[0]).toEqual({ clash_mode: PAUSED_MODE, port: 53, action: 'hijack-dns' });
+  expect(config.route.rules[1]).toEqual({ clash_mode: PAUSED_MODE, action: 'route', outbound: 'sbm-pause-direct' });
   expect(config.outbounds[1].domain_resolver).toBe(config.dns.rules[0].server);
   expect(await routingPauseReady(f.paths)).toBe(true);
   expect(await prepareRoutingConfig(f.paths)).toBe(f.prepared);
@@ -169,6 +170,53 @@ test('old configurations remain readable and resumable before the DNS setup upgr
   expect(await service.start()).toContain('resumed');
   expect(f.mode).toBe('Global');
   expect(await f.routing.pendingResume()).toBe(false);
+});
+
+test('Pause keeps configured 100.96.0.* routes ahead of the direct override', async () => {
+  const f = await fixture();
+  const internal = [
+    {
+      default_interface_address: ['192.168.8.0/24'], ip_cidr: ['100.96.0.4/32'], network: ['tcp'],
+      port: [3389], action: 'route', outbound: 'direct', override_address: '192.168.8.77',
+    },
+    { ip_cidr: ['100.96.0.0/24'], action: 'route', outbound: 'private-mesh' },
+    { ip_cidr: ['192.0.2.0/24'], action: 'route', outbound: 'other' },
+  ];
+  const config = { ...f.original, route: { ...f.original.route, rules: [...internal, ...f.original.route.rules] } };
+  await writeFile(f.paths.config, JSON.stringify(config));
+  const prepared = JSON.parse(await prepareRoutingConfig(f.paths));
+  expect(prepared.route.rules.slice(0, 4)).toEqual([
+    { clash_mode: PAUSED_MODE, port: 53, action: 'hijack-dns' },
+    { clash_mode: PAUSED_MODE, ...internal[0] },
+    { clash_mode: PAUSED_MODE, ...internal[1] },
+    { clash_mode: PAUSED_MODE, action: 'route', outbound: 'sbm-pause-direct' },
+  ]);
+  expect(prepared.route.rules.slice(4)).toEqual(config.route.rules);
+  await writeFile(f.paths.config, JSON.stringify(prepared));
+  expect(await routingPauseReady(f.paths)).toBe(true);
+  expect(JSON.parse(await prepareRoutingConfig(f.paths))).toEqual(prepared);
+});
+
+test('old routing pause setup remains readable, resumable, and upgrades with internal routes preserved', async () => {
+  const f = await fixture();
+  const config = JSON.parse(f.prepared);
+  config.route.rules[1] = { clash_mode: PAUSED_MODE, action: 'route', outbound: 'sbm-pause-direct' };
+  config.route.rules.push({ ip_cidr: ['100.96.0.0/24'], action: 'route', outbound: 'private-mesh' });
+  await writeFile(f.paths.config, JSON.stringify(config));
+  expect(await routingPauseReady(f.paths)).toBe(false);
+  expect(await routingPauseReady(f.paths, true)).toBe(true);
+  await f.routing.change(true);
+  expect(await f.routing.paused()).toBe(true);
+  await f.routing.change(false);
+  const upgraded = JSON.parse(await prepareRoutingConfig(f.paths));
+  expect(upgraded.route.rules.slice(0, 3)).toEqual([
+    { clash_mode: PAUSED_MODE, port: 53, action: 'hijack-dns' },
+    { clash_mode: PAUSED_MODE, ip_cidr: ['100.96.0.0/24'], action: 'route', outbound: 'private-mesh' },
+    { clash_mode: PAUSED_MODE, action: 'route', outbound: 'sbm-pause-direct' },
+  ]);
+  expect(upgraded.route.rules.slice(3)).toEqual(config.route.rules.slice(2));
+  await writeFile(f.paths.config, JSON.stringify(upgraded));
+  expect(await routingPauseReady(f.paths)).toBe(true);
 });
 
 test('explicit DNS policies before the Pause block survive setup and mode switches', async () => {
