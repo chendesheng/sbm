@@ -9,26 +9,15 @@ import { download, type Downloader, type DownloadProgress } from './download';
 import { defaultCacheRoot } from './cache';
 import { withDataLock, type Owner } from './storage';
 import { coreName, hostPlatform, isWindows, type PlatformKind } from './platform';
+import { fetchRelease, findUpdate, getRelease, type Asset, type Release } from './releases';
 
-type Asset = { name: string; browser_download_url: string; digest?: string | null };
-export type Release = { tag_name: string; draft: boolean; prerelease: boolean; assets: Asset[] };
 export type PreparationOptions = {
   release?: Release;
+  upgradeFrom?: string;
   signal?: AbortSignal;
   onProgress?: (progress: DownloadProgress) => void;
   onStage?: (stage: string) => void;
 };
-export type Fetcher = (url: string) => Promise<Response>;
-export const fetchRelease: Fetcher = async (url) => {
-  const headers: Record<string, string> = { 'User-Agent': 'sbm/0.1.4', Accept: 'application/vnd.github+json' };
-  // CI uses a token to stay clear of the unauthenticated API rate limit.
-  if (process.env.GITHUB_TOKEN) headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
-  return fetch(url, { headers, signal: AbortSignal.timeout(120_000) });
-};
-export function releaseEndpoint(version?: string) {
-  if (version && !/^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) throw new Error('Invalid version; expected e.g. 1.14.4.');
-  return `https://api.github.com/repos/SagerNet/sing-box/releases/${version ? `tags/v${version.replace(/^v/, '')}` : 'latest'}`;
-}
 export function selectAsset(release: Release, arch: string, kind: PlatformKind = hostPlatform): { asset: Asset; version: string; folder: string; binary: string } {
   const cpu = arch === 'arm64' ? 'arm64' : arch === 'x64' ? 'amd64' : undefined;
   if (!cpu) throw new Error(`Unsupported architecture: ${arch}`);
@@ -46,18 +35,28 @@ export function selectAsset(release: Release, arch: string, kind: PlatformKind =
 
 function tarTool(kind: PlatformKind): string { return isWindows(kind) ? 'tar.exe' : '/usr/bin/tar'; }
 function tarFlags(kind: PlatformKind): string { return isWindows(kind) ? '-xf' : '-xzf'; }
-async function response(fetcher: Fetcher, url: string) {
-  const result = await fetcher(url);
-  if (!result.ok) throw new Error(`Download failed: HTTP ${result.status} from ${url}`);
-  return result;
-}
 export async function install(service: Service, requested?: string, fetcher = fetchRelease, arch = process.arch, downloader: Downloader = download, cacheRoot = defaultCacheRoot()): Promise<string> {
   const external = await findExternalCore(service.paths);
   if (external) {
     await service.paths.prepare();
     return useExternalCore(service, external, requested);
   }
-  return withPreparedInstall(requested, directory => activatePreparedInstall(service, directory, arch), fetcher, arch, downloader, service.runner, cacheRoot, {}, service.paths.kind);
+  return await withManagedInstall(service, requested, directory => activatePreparedInstall(service, directory, arch), fetcher, arch, downloader, cacheRoot)
+    ?? 'sing-box is already installed and up to date.';
+}
+
+// Both the privileged CLI and the macOS user-side download follow the installed
+// channel. An explicit --version always goes directly to the requested tag.
+export async function withManagedInstall<T>(service: Service, requested: string | undefined, activate: (directory: string) => Promise<T>,
+  fetcher = fetchRelease, arch = process.arch, downloader: Downloader = download, cacheRoot = defaultCacheRoot()): Promise<T | undefined> {
+  const options: PreparationOptions = {};
+  if (!requested && await exists(service.paths.core)) {
+    options.upgradeFrom = await service.version();
+    console.log(`Checking for updates to sing-box ${options.upgradeFrom}...`);
+    options.release = await findUpdate(options.upgradeFrom, fetcher);
+    if (!options.release) return;
+  }
+  return withPreparedInstall(requested || options.release?.tag_name, activate, fetcher, arch, downloader, service.runner, cacheRoot, options, service.paths.kind);
 }
 
 async function cachedArchive(asset: Asset, folder: string, downloader: Downloader, cacheRoot: string, options: PreparationOptions): Promise<Buffer> {
@@ -99,7 +98,7 @@ async function cachedArchive(asset: Asset, folder: string, downloader: Downloade
 export async function withPreparedInstall<T>(requested: string | undefined, activate: (directory: string) => Promise<T>, fetcher = fetchRelease, arch = process.arch, downloader: Downloader = download, runner: Runner = run, cacheRoot = defaultCacheRoot(), options: PreparationOptions = {}, kind: PlatformKind = hostPlatform): Promise<T> {
   if (options.signal?.aborted) throw new Error('Upgrade cancelled.');
   console.log(requested ? `Checking sing-box ${requested} release...` : 'Checking the latest stable sing-box release...');
-  const metadata = options.release || await (await response(fetcher, releaseEndpoint(requested))).json() as Release;
+  const metadata = options.release || await getRelease(requested, fetcher);
   if (!requested && metadata.prerelease) throw new Error('Latest stable release unexpectedly resolves to a prerelease.');
   if (requested && metadata.tag_name !== `v${requested.replace(/^v/, '')}`) throw new Error('Release version does not match the requested version.');
   const { asset, version, folder, binary: name } = selectAsset(metadata, arch, kind);
@@ -115,7 +114,7 @@ export async function withPreparedInstall<T>(requested: string | undefined, acti
     if (!(await lstat(binary)).isFile()) throw new Error('Release executable is not a regular file.');
     if (!isWindows(kind)) await chmod(binary, 0o755);
     if (await coreVersion(runner, binary) !== version) throw new Error('Downloaded core reports an unexpected version.');
-    await atomicWrite(join(stage, 'release.json'), JSON.stringify(metadata));
+    await atomicWrite(join(stage, 'release.json'), JSON.stringify({ ...metadata, upgradeFrom: options.upgradeFrom }));
     console.log(`Verified sing-box ${version}.`);
     if (options.signal?.aborted) throw new Error('Upgrade cancelled.');
     return await activate(stage);
@@ -127,9 +126,15 @@ function verifyArchive(archive: Uint8Array, asset: Asset) {
   if (`sha256:${digest}` !== asset.digest?.toLowerCase()) throw new Error('Archive SHA-256 mismatch; existing installation left unchanged.');
 }
 
-async function preparedVersion(directory: string, arch: string, kind: PlatformKind): Promise<string> {
-  const metadata = JSON.parse((await readFile(join(directory, 'release.json'))).toString()) as Release;
-  return selectAsset(metadata, arch, kind).version;
+async function preparedRelease(directory: string): Promise<Release & { upgradeFrom?: string }> {
+  return JSON.parse(await readFile(join(directory, 'release.json'), 'utf8'));
+}
+
+async function alreadyInstalled(service: Service, version: string, upgradeFrom?: string): Promise<boolean> {
+  const installed = await exists(service.paths.core) ? await service.version() : undefined;
+  if (installed === version) return true;
+  if (upgradeFrom && upgradeFrom !== installed) throw new Error('The installed sing-box version changed. Check for updates again.');
+  return false;
 }
 
 export async function activatePreparedAsUser(service: Service, directory: string, owner: Owner, authorize: () => Promise<number>, arch = process.arch): Promise<number> {
@@ -138,9 +143,12 @@ export async function activatePreparedAsUser(service: Service, directory: string
   // Never hold the user lock while waiting for the sudo child to acquire it.
   await withDataLock(service.paths, owner, async () => {
     const state = await service.state();
-    const current = await exists(service.paths.core) && await service.version() === await preparedVersion(directory, arch, service.paths.kind);
-    if (state.loaded && !current) needsRoot = true;
-    else console.log(await activatePreparedInstall(service, directory, arch));
+    if (state.loaded) {
+      const metadata = await preparedRelease(directory);
+      const { version } = selectAsset(metadata, arch, service.paths.kind);
+      needsRoot = !await alreadyInstalled(service, version, metadata.upgradeFrom);
+    }
+    if (!needsRoot) console.log(await activatePreparedInstall(service, directory, arch));
   });
   return needsRoot ? authorize() : 0;
 }
@@ -149,13 +157,13 @@ export async function activatePreparedAsUser(service: Service, directory: string
 export async function activatePreparedInstall(service: Service, directory: string, arch = process.arch): Promise<string> {
   const external = await findExternalCore(service.paths);
   if (external) throw externalUpgradeError(external);
-  const metadata = JSON.parse(await readFile(join(directory, 'release.json'), 'utf8')) as Release;
+  const metadata = await preparedRelease(directory);
   const kind = service.paths.kind;
   const { asset, version, folder, binary: name } = selectAsset(metadata, arch, kind);
   const archive = await readFile(join(directory, 'release.tar.gz'));
   verifyArchive(archive, asset);
   const p = service.paths;
-  if (await exists(p.core) && await service.version() === version) return `sing-box ${version} is already installed.`;
+  if (await alreadyInstalled(service, version, metadata.upgradeFrom)) return `sing-box ${version} is already installed.`;
   await p.prepare();
   console.log(`Installing sing-box ${version}...`);
   const stage = await mkdtemp(join(p.base, '.install-'));

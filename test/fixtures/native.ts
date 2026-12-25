@@ -7,6 +7,7 @@ import { Service } from '../../src/service';
 import { backupConfig, restoreConfig } from '../../src/backup';
 import { manageRoute, normalize, routeFile } from '../../src/routes';
 import { parseArgs } from '../../src/args';
+import { findUpdate, releaseEndpoint } from '../../src/releases';
 import { migrateStorage, readRegistration } from '../../src/storage';
 
 function check(ok: boolean, message: string) { if (!ok) throw new Error(message); }
@@ -36,6 +37,14 @@ async function smoke() {
     const cli = resolve('dist/sbm');
     const version = await run([cli, '--version']);
     check(version.code === 0 && version.stdout === '0.1.4\n', 'CLI version failed');
+    const update = await findUpdate('1.15.0-beta.6', async url => {
+      if (url.endsWith('/git/matching-refs/tags/v1.15.')) {
+        return new Response(JSON.stringify(['9', '10', '6'].map(n => ({ ref: 'refs/tags/v1.15.0-beta.' + n }))));
+      }
+      check(url === releaseEndpoint('1.15.0-beta.10'), 'Incorrect native beta selection');
+      return new Response(JSON.stringify({ tag_name: 'v1.15.0-beta.10', prerelease: true, draft: false, assets: [] }));
+    });
+    check(update?.tag_name === 'v1.15.0-beta.10', 'Native beta update was not discovered');
     const bad = await run([cli, 'unknown']);
     check(bad.code !== 0 && bad.stderr.includes('Unknown command'), 'CLI error status failed');
     const status = await run([cli, 'status']);

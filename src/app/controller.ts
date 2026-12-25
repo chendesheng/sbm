@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { Service, errorMessage } from '../service';
 import { exists } from '../system';
 import { requireOwner, withDataLock, type Owner } from '../storage';
-import { activatePreparedAsUser, fetchRelease, releaseEndpoint, selectAsset, withPreparedInstall, type Fetcher, type Release } from '../install';
+import { activatePreparedAsUser, selectAsset, withPreparedInstall } from '../install';
+import { fetchRelease, newerVersion, releaseEndpoint, type Fetcher, type Release } from '../releases';
 import { download, type Downloader } from '../download';
 import { defaultCacheRoot } from '../cache';
 
@@ -19,14 +20,6 @@ type SwitchAction = 'start' | 'stop';
 export type AppAction = 'start' | 'stop' | 'direct' | 'upgrade';
 export type Authorize = (action: AppAction, preparedDirectory: string) => Promise<number>;
 export class AuthorizationCancelled extends Error {}
-
-export function newerVersion(candidate: string, installed: string): boolean {
-  const parts = (version: string) => version.replace(/^v/, '').split('-')[0].split('.').map(Number);
-  const a = parts(candidate), b = parts(installed);
-  if (a.length !== 3 || b.length !== 3 || [...a, ...b].some(n => !Number.isFinite(n))) throw new Error('Cannot compare sing-box versions.');
-  for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] > b[i];
-  return !candidate.includes('-') && installed.includes('-');
-}
 
 export class AppController {
   readonly model: AppModel = {

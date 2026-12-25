@@ -4,7 +4,7 @@ export const HELP = `sbm 0.1.4 — sing-box manager
 
 Usage:
   sbm install [--version <version>]  Use an installed sing-box or download a core
-  sbm upgrade [--version <version>]  Update an sbm-managed core
+  sbm upgrade [--version <version>]  Follow stable or the installed beta series
   sbm start [--config <file>]        Start sing-box, optionally applying a configuration
   sbm exit direct                    Use direct internet access and keep private routes
   sbm exit dmit|japan|la             Use the selected shared VPS exit

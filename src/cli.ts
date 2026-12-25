@@ -6,7 +6,8 @@ import { externalUpgradeError, findExternalCore, useExternalCore } from './exter
 import { parseArgs, HELP } from './args';
 import { Paths, run, exists, selfInvocation } from './system';
 import { Service, errorMessage } from './service';
-import { install, releaseEndpoint, withPreparedInstall, activatePreparedInstall, activatePreparedAsUser } from './install';
+import { install, withManagedInstall, activatePreparedInstall, activatePreparedAsUser } from './install';
+import { releaseEndpoint } from './releases';
 import { managedStorage, migrateStorage, registerStorage, requireOwner, withDataLock, type Owner } from './storage';
 import { statusText } from './status';
 import { manageRoute } from './routes';
@@ -116,11 +117,16 @@ async function main(): Promise<number> {
     console.log('Migration restarts a running sing-box service and can disconnect remote sessions. Use local access or an independent connection.');
   }
   if (installing && !isPrivileged()) {
-    return withPreparedInstall(args.value, async directory => {
+    // The legacy system directory is private to root. Read its actual core
+    // version after migration before choosing an automatic update.
+    if (storage.legacy && args.command === 'upgrade' && !args.value) return elevate(raw);
+    const code = await withManagedInstall(service, args.value, async directory => {
       if (storage.legacy) return elevate(['__install-prepared', directory]);
       await paths.prepare();
       return activatePreparedAsUser(service, directory, storage.owner, () => elevate(['__install-prepared', directory]));
     });
+    if (code === undefined) console.log('sing-box is already up to date.');
+    return code ?? 0;
   }
   if (storage.legacy && !isPrivileged()) {
     const code = await elevate(['__migrate']);

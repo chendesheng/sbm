@@ -4,11 +4,11 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { AppController, AuthorizationCancelled, newerVersion, type AppAction, type AppModel } from '../src/app/controller';
+import { AppController, AuthorizationCancelled, type AppAction, type AppModel } from '../src/app/controller';
 import { Service } from '../src/service';
 import { Paths, run, withLock, type Runner } from '../src/system';
 import type { Downloader } from '../src/download';
-import type { Fetcher } from '../src/install';
+import { newerVersion, type Fetcher } from '../src/releases';
 
 const folders: string[] = [];
 afterEach(async () => { for (const folder of folders.splice(0)) await rm(folder, { recursive: true, force: true }); });
@@ -193,6 +193,10 @@ test('version checks never downgrade a newer installed core', () => {
   expect(newerVersion('1.14.4', '1.14.4')).toBe(false);
   expect(newerVersion('1.14.4', '1.14.4-beta.1')).toBe(true);
   expect(newerVersion('1.15.0', '1.14.4')).toBe(true);
+  expect(newerVersion('v1.15.0-beta.10', '1.15.0-beta.9')).toBe(true);
+  expect(newerVersion('1.15.0-beta.9', '1.15.0-beta.10')).toBe(false);
+  expect(newerVersion('1.15.0-beta.6', '1.15.0-beta.6')).toBe(false);
+  expect(newerVersion('1.15.0-beta.10', '1.15.0')).toBe(false);
 });
 
 function deferred<T>() {

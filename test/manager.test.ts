@@ -9,7 +9,8 @@ import { Paths, type Runner, type Result, run, exists, withLock } from '../src/s
 import { Service, plist } from '../src/service';
 import { launchdLogArguments } from '../src/hosts/launchd-logs';
 import { HELP, parseArgs } from '../src/args';
-import { install, releaseEndpoint, selectAsset, withPreparedInstall, activatePreparedInstall, activatePreparedAsUser, type Fetcher } from '../src/install';
+import { install, selectAsset, withPreparedInstall, activatePreparedInstall, activatePreparedAsUser } from '../src/install';
+import { findUpdate, releaseEndpoint, type Fetcher } from '../src/releases';
 import type { Downloader } from '../src/download';
 
 const directories: string[] = [];
@@ -178,6 +179,60 @@ describe('service', () => {
   });
 });
 describe('installation', () => {
+  test('automatic upgrades follow published betas of the installed series and never fall back to an older stable', async () => {
+    const f = await fixture(), release = await releaseFixture(f, '1.15.0-beta.10');
+    await writeFile(f.paths.core, '1.15.0-beta.6');
+    const tags = ['1.14.11', '1.16.0-beta.1', '1.15.1-alpha.3', '1.15.0-rc.1', '1.15.0-beta.5',
+      '1.15.0-beta.9', '1.15.0-beta.12', '1.15.0-beta.10', '1.15.0-beta.11'];
+    const requests: string[] = [];
+    const fetcher: Fetcher = async url => {
+      if (url.endsWith('/git/matching-refs/tags/v1.15.')) return Response.json(tags.map(t => ({ ref: 'refs/tags/v' + t })));
+      requests.push(url);
+      if (url.endsWith('beta.12')) return new Response('', { status: 404 });
+      if (url.endsWith('beta.11')) return Response.json({ ...release.metadata, tag_name: 'v1.15.0-beta.11', draft: true, prerelease: true });
+      return Response.json({ ...release.metadata, prerelease: true });
+    };
+    await install(f.service, undefined, fetcher, 'arm64', release.downloader, join(f.base, 'cache'));
+    expect(requests).toEqual(['12', '11', '10'].map(n => releaseEndpoint('1.15.0-beta.' + n)));
+    expect(await f.service.version()).toBe('1.15.0-beta.10');
+    const current: Fetcher = async url => {
+      expect(url).toEndWith('/git/matching-refs/tags/v1.15.');
+      return Response.json([{ ref: 'refs/tags/v1.15.0-beta.10' }, { ref: 'refs/tags/v1.14.11' }]);
+    };
+    expect(await install(f.service, undefined, current, 'arm64', async () => { throw Error('unexpected download'); })).toContain('up to date');
+    expect(f.launches).toBe(0);
+  });
+  test('stable wins over betas of the same version and stable installations keep checking latest', async () => {
+    const requests: string[] = [];
+    const fetcher: Fetcher = async url => {
+      requests.push(url);
+      if (url.endsWith('/tags/v1.15.')) return Response.json(['1.15.0-beta.10', '1.15.0'].map(t => ({ ref: 'refs/tags/v' + t })));
+      return Response.json({ tag_name: 'v1.15.0', draft: false, prerelease: false, assets: [] });
+    };
+    expect((await findUpdate('1.15.0-beta.6', fetcher))?.tag_name).toBe('v1.15.0');
+    expect(requests[1]).toBe(releaseEndpoint('1.15.0'));
+    expect(await findUpdate('1.15.1', fetcher)).toBeUndefined();
+    expect(requests[2]).toBe(releaseEndpoint());
+  });
+  test('an explicit --version skips channel discovery even on a beta installation', async () => {
+    const f = await fixture(), release = await releaseFixture(f, '1.15.0-beta.5');
+    await writeFile(f.paths.core, '1.15.0-beta.6');
+    await install(f.service, '1.15.0-beta.5', async url => {
+      expect(url).toBe(releaseEndpoint('1.15.0-beta.5'));
+      return Response.json({ ...release.metadata, prerelease: true });
+    }, 'arm64', release.downloader, join(f.base, 'cache'));
+    expect(await f.service.version()).toBe('1.15.0-beta.5');
+  });
+  test('a changed installed version invalidates an automatic upgrade during preparation', async () => {
+    const f = await fixture(), release = await releaseFixture(f);
+    const downloader: Downloader = async (url, destination) => {
+      await release.downloader(url, destination);
+      await writeFile(f.paths.core, '1.2.0');
+    };
+    await expect(install(f.service, undefined, release.fetcher, 'arm64', downloader, join(f.base, 'cache'))).rejects.toThrow('version changed');
+    expect(await f.service.version()).toBe('1.2.0');
+    expect(f.launches).toBe(0);
+  });
   test('a stopped user-owned core updates without authorization', async () => {
     const f = await fixture(); const release = await releaseFixture(f);
     let authorizations = 0;

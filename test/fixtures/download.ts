@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { download } from '../../src/download';
-import { fetchRelease, withPreparedInstall } from '../../src/install';
+import { withPreparedInstall } from '../../src/install';
+import { fetchRelease } from '../../src/releases';
 import { run } from '../../src/system';
 
 const base = await mkdtemp(join(tmpdir(), 'sbm-native-download-'));
