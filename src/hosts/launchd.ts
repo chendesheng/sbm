@@ -24,7 +24,7 @@ export class LaunchdHost implements ServiceHost {
   async state(): Promise<ServiceState> {
     const r = await this.runner(['/bin/launchctl', 'print', this.paths.target]);
     if (r.code !== 0) {
-      if (/Could not find service|service not found|No such process/i.test(r.stderr + r.stdout)) return { loaded: false, state: 'paused' };
+      if (/Could not find service|service not found|No such process/i.test(r.stderr + r.stdout)) return { loaded: false, state: 'stopped' };
       throw new Error(`Cannot read launchd state: ${r.stderr || r.stdout}`);
     }
     const pid = r.stdout.match(/^\s*pid = (\d+)$/m);

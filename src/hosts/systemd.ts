@@ -37,7 +37,7 @@ export class SystemdHost implements ServiceHost {
 
   async state(): Promise<ServiceState> {
     const result = await this.runner([systemctl, 'show', unit, '--property=LoadState,ActiveState,MainPID']);
-    if (/^LoadState=not-found$/m.test(result.stdout)) return { loaded: false, state: 'paused' };
+    if (/^LoadState=not-found$/m.test(result.stdout)) return { loaded: false, state: 'stopped' };
     if (result.code !== 0) throw new Error(`Cannot read systemd state: ${result.stderr || result.stdout}`);
     const state = result.stdout.match(/^ActiveState=(.+)$/m)?.[1];
     if (!state) throw new Error('Missing ActiveState in systemd response.');

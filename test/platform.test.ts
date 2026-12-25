@@ -54,13 +54,13 @@ test('macOS paths keep their launchd layout', () => {
 test('windows host tracks the detached core through its pid file', async () => {
   const f = await fixture();
   const host = new WindowsUserHost(f.paths, f.runner, async () => 4242);
-  expect(await host.state()).toEqual({ loaded: false, state: 'paused' });
+  expect(await host.state()).toEqual({ loaded: false, state: 'stopped' });
   await host.start();
   expect(await readFile(f.paths.runState, 'utf8')).toBe('{"pid":4242,"image":"sing-box.exe"}\n');
   f.alive = true;
   expect(await host.state()).toEqual({ loaded: true, pid: 4242, state: 'running' });
   await host.stop();
-  expect(await host.state()).toEqual({ loaded: false, state: 'paused' });
+  expect(await host.state()).toEqual({ loaded: false, state: 'stopped' });
   expect(await exists(f.paths.runState)).toBe(false);
   expect(f.calls.some(args => args[0] === 'taskkill' && args.includes('4242'))).toBe(true);
 });
@@ -70,7 +70,7 @@ test('windows host discards a pid file whose process is gone', async () => {
   await f.paths.prepare();
   await writeFile(f.paths.runState, '{"pid":7,"image":"sing-box.exe"}\n');
   const host = new WindowsUserHost(f.paths, f.runner, async () => 1);
-  expect(await host.state()).toEqual({ loaded: false, state: 'paused' });
+  expect(await host.state()).toEqual({ loaded: false, state: 'stopped' });
   expect(await exists(f.paths.runState)).toBe(false);
 });
 

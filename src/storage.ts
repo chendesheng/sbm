@@ -105,7 +105,7 @@ export function relocateConfig(text: string, before: string, after: string): str
 }
 
 // A one-time, privileged migration. Both old and new command locks are held;
-// config, binary, logs and caches move together while the old service is paused.
+// config, binary, logs and caches move together while the old service is stopped.
 export async function migrateStorage(service: Service, owner: Owner): Promise<void> {
   const paths = service.paths;
   if (await readRegistration(paths.systemBase)) return;

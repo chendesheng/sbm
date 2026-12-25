@@ -35,7 +35,7 @@ test('backup and restore require --file', () => {
   expect(parseArgs(['config','restore','--file','save.zip']).configAction).toBe('restore');
   expect(() => parseArgs(['config','backup','save.zip'])).toThrow();
 });
-test('backs up managed files and restores them while keeping a paused service paused', async () => {
+test('backs up managed files and restores them while keeping a stopped service stopped', async () => {
   const f = await fixture(); const zip = join(f.root, 'backup.zip');
   await writeFile(join(f.p.base,'cache.db'),'runtime cache');
   await backupConfig(f.p,zip);

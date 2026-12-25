@@ -60,14 +60,14 @@ export class WindowsUserHost implements ServiceHost {
 
   async state(): Promise<ServiceState> {
     const run = await readRun(this.paths);
-    if (!run) return { loaded: false, state: 'paused' };
+    if (!run) return { loaded: false, state: 'stopped' };
     const result = await this.runner(['tasklist', '/FI', `PID eq ${run.pid}`, '/FO', 'CSV', '/NH']);
     if (result.code !== 0) throw new Error(`Cannot read process state: ${result.stderr.trim() || result.stdout.trim()}`);
     if (result.stdout.toLowerCase().includes(`"${run.image.toLowerCase()}"`)) {
       return { loaded: true, pid: run.pid, state: 'running' };
     }
     await rm(this.paths.runState, { force: true });
-    return { loaded: false, state: 'paused' };
+    return { loaded: false, state: 'stopped' };
   }
 
   async start(): Promise<void> {

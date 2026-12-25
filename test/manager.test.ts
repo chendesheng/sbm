@@ -112,7 +112,7 @@ describe('service', () => {
     await expect(f.service.start(input)).rejects.toThrow('restored');
     expect(await readFile(f.paths.config, 'utf8')).toBe('{"old":true}'); expect((await f.service.state()).pid).toBeDefined();
   });
-  test('does not hide launchctl permission errors as paused', async () => {
+  test('does not hide launchctl permission errors as stopped', async () => {
     const f = await fixture(); const service = new Service(f.paths, async () => fail('Operation not permitted'));
     await expect(service.state()).rejects.toThrow('Cannot read');
   });
@@ -163,7 +163,7 @@ describe('service', () => {
   });
 });
 describe('installation', () => {
-  test('a paused user-owned core updates without authorization', async () => {
+  test('a stopped user-owned core updates without authorization', async () => {
     const f = await fixture(); const release = await releaseFixture(f);
     let authorizations = 0;
     const code = await withPreparedInstall(undefined, directory => activatePreparedAsUser(f.service, directory, { uid: process.getuid!(), gid: process.getgid!() }, async () => { authorizations++; return 1; }, 'arm64'), release.fetcher, 'arm64', release.downloader, f.service.runner, join(f.base, 'cache'), {}, 'macos');
@@ -260,7 +260,7 @@ describe('installation', () => {
     await install(f.service, undefined, release.fetcher, 'arm64', release.downloader, join(f.base, 'cache'));
     expect(await f.service.version()).toBe('1.1.0'); expect(f.launches).toBe(0);
   });
-  test('upgrading a paused service stays paused and repeat install is a no-op', async () => {
+  test('upgrading a stopped service stays stopped and repeat install is a no-op', async () => {
     const f = await fixture(); const release = await releaseFixture(f);
     await install(f.service, undefined, release.fetcher, 'arm64', release.downloader, join(f.base, 'cache'));
     expect(await f.service.version()).toBe('1.1.0'); expect(f.launches).toBe(0);

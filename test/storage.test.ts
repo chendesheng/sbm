@@ -45,7 +45,7 @@ async function fixture(running = false) {
   return { root, old, paths, service, owner, calls, get active() { return active; }, set failures(value: number) { failures = value; } };
 }
 
-test('migrates core, assets, logs and cache into user storage; paused stays paused', async () => {
+test('migrates core, assets, logs and cache into user storage; stopped stays stopped', async () => {
   const f = await fixture();
   await migrateStorage(f.service, f.owner);
   expect(f.active).toBe(false);
@@ -90,7 +90,7 @@ test('failed migration restores original paths, config bytes, boot setting and r
   expect(await readRegistration(f.paths.systemBase)).toBeUndefined();
 });
 
-test('migration refuses destination collisions before pausing or replacing files', async () => {
+test('migration refuses destination collisions before stopping or replacing files', async () => {
   const f = await fixture(true);
   await f.paths.prepare();
   await writeFile(f.paths.core, 'other installation');
@@ -122,7 +122,7 @@ test('status reads launchd directly without privileged commands and preserves re
   await expect(statusText(denied)).rejects.toThrow('Cannot read launchd state');
 });
 
-test('status distinguishes a stopped service from routing pause', async () => {
+test('status distinguishes a stopped service from direct routing', async () => {
   const f = await fixture();
   expect(await statusText(new Service(f.old, f.service.runner))).toContain('State: stopped');
 });

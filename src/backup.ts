@@ -182,6 +182,6 @@ export async function restoreConfig(service: Service, archive: string): Promise<
       } catch (rollback) { throw new Error(`${errorMessage(error)} Rollback failed: ${errorMessage(rollback)}`); }
       throw new Error(`${errorMessage(error)} Previous configuration and service state restored.`);
     }
-    return `Configuration restored from ${zip}. Service ${before.loaded ? 'restarted' : 'remains paused'}.`;
+    return `Configuration restored from ${zip}. Service ${before.loaded ? 'restarted' : 'remains stopped'}.`;
   } finally { await rm(stage, { recursive: true, force: true }); }
 }

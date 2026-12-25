@@ -105,7 +105,7 @@ async function smoke() {
     check(active && await readFile(paths.config, 'utf8') === '{"current":true}', 'Restore rollback failed');
     invalid = false;
     await service.stop(); await restoreConfig(service, backup);
-    check(!active, 'Paused restore started the service');
+    check(!active, 'Stopped restore started the service');
     const legacy = Paths.macos(join(root, 'legacy'), join(root, 'migration-boot'));
     await legacy.prepare();
     await writeNewFile(legacy.core, 'fixture');
@@ -120,7 +120,7 @@ async function smoke() {
     await manageRoute(userPaths, { action: 'add', priority: false, field: 'domain', value: 'example.com', outbound: 'direct' });
     await backupConfig(userPaths, join(root, 'migrated.zip'));
     console.log('PASS: user-path migration, owner registration, unprivileged status, routes and backup.');
-    console.log('PASS: native CLI/self invocation, subprocess output/errors/timeout, private binary files, routes, locks, backup ownership, running/paused restore and rollback.');
+    console.log('PASS: native CLI/self invocation, subprocess output/errors/timeout, private binary files, routes, locks, backup ownership, running/stopped restore and rollback.');
   } finally { await rm(root, { recursive: true, force: true }); }
 }
 if (process.argv[2] === '--child') console.log('native child');
