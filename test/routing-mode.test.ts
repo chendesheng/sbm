@@ -248,3 +248,51 @@ test('a DNS exception cannot hide a damaged managed Pause block', async () => {
   expect(await routingPauseReady(f.paths)).toBe(false);
   await expect(prepareRoutingConfig(f.paths)).rejects.toThrow('reserved');
 });
+
+test('internet Pause mirrors scoped private policies and only resets public connections', async () => {
+  const f = await fixture();
+  const domain = ['dell', 'dell.example.ts.net'];
+  const policies = [
+    { action: 'route', server: 'magicdns', domain },
+    { rule_set: ['internal-lan-domains'], server: 'private-dns' },
+  ];
+  const privateRules = [
+    { action: 'resolve', server: 'magicdns', domain, strategy: 'ipv4_only' },
+    { action: 'route', ip_cidr: ['100.64.1.1/32'], outbound: 'mesh-tailscale' },
+    { action: 'reject', ip_cidr: ['100.64.1.1/32'] },
+    { action: 'reject', domain },
+    { action: 'resolve', server: 'private-dns', domain_suffix: ['internal'] },
+    { action: 'route', ip_cidr: ['100.96.0.0/24'], outbound: 'private-mesh' },
+    { action: 'route', ip_cidr: ['192.168.2.0/24'], outbound: 'proxy' },
+    { action: 'resolve', rule_set: ['internal-lan-domains'], server: 'private-dns' },
+    { action: 'route', rule_set: ['internal-lan-domains'], outbound: 'proxy' },
+  ];
+  const normal = [...privateRules, { action: 'route', ip_cidr: ['100.64.1.0/24'], outbound: 'other' },
+    { action: 'route', rule_set: ['internet'], outbound: 'other' }];
+  const c = JSON.parse(f.prepared);
+  c.dns.rules.unshift(...policies);
+  c.route.rules.push(...normal);
+  c.route.rules.splice(1, 0, ...privateRules.map(rule => ({ ...rule, clash_mode: PAUSED_MODE })));
+  await writeFile(f.paths.config, JSON.stringify(c));
+  expect(await routingPauseReady(f.paths)).toBe(true);
+  expect(JSON.parse(await prepareRoutingConfig(f.paths))).toEqual(c);
+  const connections = ['100.64.1.1', '100.96.0.14', '192.168.8.77', '172.16.4.1', 'fd00::2',
+    '127.0.0.1', '10.0.0.1', '203.0.113.5', '2001:db8::1'].map((destinationIP, id) =>
+      ({ id: String(id), metadata: { destinationIP } }));
+  const guard = new RoutingMode(f.paths, (async (url: string, init: RequestInit) => {
+    if (url.endsWith('/connections') && init.method === 'GET') return Response.json({ connections: [
+      ...connections, { id: 'p', metadata: { host: 'air.vps.internal' } },
+      { id: 't', metadata: { host: 'dell.example.ts.net.' } },
+      { id: 's', metadata: { host: 'pro' } },
+      { id: 'r', metadata: { host: 'lan.example' }, rule: 'rule_set=internal-lan-domains' },
+    ] });
+    return fetch(url, init);
+  }) as typeof fetch);
+  await guard.change(true); await guard.change(false);
+  expect(f.requests.filter(r => r.startsWith('DELETE'))).toEqual([
+    'DELETE /connections/7', 'DELETE /connections/8', 'DELETE /connections/7', 'DELETE /connections/8']);
+  c.route.rules.splice(2, 1);
+  await writeFile(f.paths.config, JSON.stringify(c));
+  expect(await routingPauseReady(f.paths)).toBe(false);
+  await expect(prepareRoutingConfig(f.paths)).rejects.toThrow('reserved');
+});

@@ -40,15 +40,42 @@ function intersectsInternal(cidr: unknown): boolean {
   const range = ipv4Range(cidr);
   return !!range && range[0] <= INTERNAL_RANGE[1] && range[1] >= INTERNAL_RANGE[0];
 }
+// Opt in only when this profile explicitly keeps a private resolver ahead of Pause.
+function privatePolicies(config: Config): Config[] {
+  const dns = config.dns?.rules || [];
+  const offset = dns.findIndex((r: Config) => r.clash_mode === PAUSED_MODE);
+  return offset < 0 ? [] : dns.slice(0, offset);
+}
+function usesMagicDNS(config: Config): boolean {
+  return privatePolicies(config).some(rule => rule.server === 'magicdns' && rule.action === 'route'
+    && Array.isArray(rule.domain) && rule.domain.length > 0);
+}
+function isTailHost(cidr: string): boolean {
+  const range = ipv4Range(cidr);
+  return !!range && range[0] === range[1] && range[0] >= 0x64400000 && range[1] <= 0x647fffff;
+}
 function pauseRouteRules(config: Config): Config[] {
   // Keep configured routes for the private internal network active in Pause
   // instead of sending that traffic through the direct override.
   const rules: Config[] = config.route?.rules || [];
+  const policies = privatePolicies(config);
+  const magic = usesMagicDNS(config);
+  const lan = policies.some(r => r.server === 'private-dns' && same(r.rule_set, ['internal-lan-domains']));
   return rules.flatMap((rule: Config) => {
     if (!rule || typeof rule !== 'object' || Array.isArray(rule) || rule.clash_mode) return [];
     const cidrs = typeof rule.ip_cidr === 'string' ? [rule.ip_cidr]
       : Array.isArray(rule.ip_cidr) ? rule.ip_cidr : [];
-    const internal = cidrs.filter(intersectsInternal);
+    if (!rule.invert && rule.type !== 'logical') {
+      if (magic && (rule.action === 'reject' || rule.action === 'resolve' && rule.server === 'magicdns')
+          && policies.some(r => r.server === 'magicdns' && Array.isArray(r.domain)
+            && r.domain.length && same(r.domain, rule.domain))) return [{ ...rule, clash_mode: PAUSED_MODE }];
+      if (lan && (same(rule.rule_set, ['internal-lan-domains'])
+          || rule.action === 'resolve' && rule.server === 'private-dns' && same(rule.domain_suffix, ['internal']))) {
+        return [{ ...rule, clash_mode: PAUSED_MODE }];
+      }
+    }
+    const internal = cidrs.filter((c: string) => intersectsInternal(c)
+      || !rule.invert && (magic && isTailHost(c) || lan && c === '192.168.2.0/24'));
     if (!internal.length) return [];
     const copy: Config = internal.length === cidrs.length ? { ...rule }
       : { ...rule, ip_cidr: Array.isArray(rule.ip_cidr) ? internal : internal[0] };
@@ -159,13 +186,30 @@ export async function prepareRoutingConfig(paths: Paths): Promise<string> {
   return JSON.stringify(config, null, 2) + '\n';
 }
 
+// The controller reports both the original tailnet addresses and rewritten
+// private destinations. Never reset a private session when switching modes.
+function internetConnection(row: Config): boolean {
+  const m = row.metadata || {};
+  const host = (m.host || '').toLowerCase().replace(/\.$/, '');
+  if (host && (!host.includes('.') || host.endsWith('.internal') || host.endsWith('.ts.net'))) return false;
+  if (row.rule?.includes('internal-lan-domains') ||
+      row.chains?.some((c: string) => ['private-mesh', 'mesh-tailscale', 'office-route', 'office-lan'].includes(c))) return false;
+  const ip = (m.destinationIP || '').toLowerCase().replace(/^::ffff:/, '');
+  if (!ip) return !!host;
+  if (ip.includes(':')) return /^[23][0-9a-f]{3}:/.test(ip);
+  return !!ipv4Range(ip) && !isTailHost(ip)
+    && !/^(?:0|10|127|169\.254|172\.(?:1[6-9]|2[0-9]|3[01])|192\.168)\./.test(ip);
+}
+
 export class RoutingMode {
   constructor(readonly paths: Paths, readonly fetcher: typeof fetch = fetch) {}
   async pendingResume() { return !!await optionalRead(join(this.paths.base, 'routing-resume.json')); }
   private async request(path: string, method = 'GET', body?: string): Promise<Response> {
     const config = await readConfig(this.paths);
     if (!isPrepared(config) && !isLegacyPrepared(config)) throw new Error(setupError);
-    const api = controller(config);
+    return this.send(controller(config), path, method, body);
+  }
+  private async send(api: { url: string; secret: string }, path: string, method: string, body?: string): Promise<Response> {
     let response: Response;
     try {
       response = await this.fetcher(api.url + path, {
@@ -173,6 +217,7 @@ export class RoutingMode {
         headers: { 'Content-Type': 'application/json', ...(api.secret ? { Authorization: `Bearer ${api.secret}` } : {}) },
       });
     } catch { throw new Error('Cannot reach the sing-box routing controller. The service has not been stopped.'); }
+    if (method === 'DELETE' && path.startsWith('/connections/') && response.status === 404) return response;
     if (!response.ok) throw new Error(`Routing controller returned HTTP ${response.status}.`);
     return response;
   }
@@ -201,8 +246,19 @@ export class RoutingMode {
     }
     await this.request('/configs', 'PATCH', JSON.stringify({ mode: next }));
     if (await this.mode() !== next) throw new Error('sing-box did not apply the requested routing mode.');
-    // Existing TCP/UDP sessions must reconnect through the new route too.
-    try { await this.request('/connections', 'DELETE'); }
+    // Keep private sessions open in profiles with always-on MagicDNS.
+    try {
+      const active = await readConfig(this.paths);
+      if (usesMagicDNS(active)) {
+        const api = controller(active);
+        const data = await (await this.send(api, '/connections', 'GET')).json() as { connections?: Config[] };
+        for (const row of data.connections || []) {
+          if (!internetConnection(row)) continue;
+          if (typeof row.id !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(row.id)) throw new Error('Invalid connection ID');
+          await this.send(api, '/connections/' + row.id, 'DELETE');
+        }
+      } else await this.request('/connections', 'DELETE');
+    }
     catch { throw new Error('Routing mode changed, but existing connections could not be closed. Retry the same action to close them.'); }
     if (!paused) await rm(statePath, { force: true });
   }

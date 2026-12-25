@@ -162,7 +162,7 @@ async function main(): Promise<number> {
       case 'start': console.log(await service.start(args.value)); break;
       case 'pause':
         if (pauseSetup) await service.prepareRoutingPause();
-        await service.pause(); console.log('Paused: all traffic routes directly; sing-box remains running.'); break;
+        await service.pause(); console.log('Paused. Internet traffic routes directly. Private routing exceptions stay active.'); break;
       case 'stop':
         await service.stop(); console.log(`Stopped: sing-box is no longer running. ${bootLabel} preserved.`); break;
       case 'enable': await service.enable(); console.log(`${bootLabel} enabled. Current running state unchanged.`); break;

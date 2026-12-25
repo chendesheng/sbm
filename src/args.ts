@@ -4,7 +4,7 @@ Usage:
   sbm install [--version <version>]  Use an installed sing-box or download a core
   sbm upgrade [--version <version>]  Update an sbm-managed core
   sbm start [--config <file>]        Start; optionally apply a configuration
-  sbm pause                        Route all traffic directly; keep sing-box running
+  sbm pause                        Route internet traffic directly and keep private exceptions
   sbm stop                         Stop sing-box; keep the boot/sign-in setting
   sbm status                       Show state, version, config and log paths
   sbm enable                       Enable startup at boot/sign-in; do not start now
