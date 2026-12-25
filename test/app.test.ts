@@ -61,8 +61,8 @@ async function fixture(running = false, latest = '1.1.0') {
 }
 test('each menu opening checks in the background and shows only the available upgrade', async () => {
   const f = await fixture(); await f.controller.refresh();
-  let respond!: (response: Response) => void;
-  f.fetcher = () => new Promise(resolve => { respond = resolve; });
+  const pending = Promise.withResolvers<Response>();
+  f.fetcher = () => pending.promise;
   const checking = f.controller.checkForUpdates();
   expect(f.controller.model.upgradeLabel).toBe('');
   expect(f.controller.model.canUpgrade).toBe(false);
@@ -70,7 +70,7 @@ test('each menu opening checks in the background and shows only the available up
   expect(f.controller.model.canStart).toBe(true);
   await f.controller.refresh();
   expect(f.controller.model.canUpgrade).toBe(false);
-  respond(Response.json(f.release)); await checking;
+  pending.resolve(Response.json(f.release)); await checking;
   expect(f.controller.model.upgradeLabel).toBe('Upgrade to 1.1.0');
   expect(f.controller.model.canUpgrade).toBe(true);
   f.fetcher = async () => Response.json(f.release);
@@ -80,6 +80,45 @@ test('each menu opening checks in the background and shows only the available up
   expect(f.checks).toBe(2);
   expect(f.controller.model.upgradeLabel).toBe('');
   expect(f.controller.model.canUpgrade).toBe(false);
+});
+test('the menu discovers a newer beta and installs the displayed release without a second lookup', async () => {
+  const f = await fixture(false, '1.15.0-beta.10');
+  await writeFile(f.paths.core, '1.15.0-beta.6');
+  const urls: string[] = [];
+  f.fetcher = async url => {
+    urls.push(url);
+    return url.includes('/matching-refs/') ? Response.json(['10', '6', '9'].map(n => ({ ref: 'refs/tags/v1.15.0-beta.' + n })))
+      : Response.json({ ...f.release, prerelease: true });
+  };
+  await f.controller.refresh(); await f.controller.checkForUpdates();
+  expect(f.controller.model.upgradeLabel).toBe('Upgrade to 1.15.0-beta.10');
+  expect(f.controller.model.canUpgrade).toBe(true);
+  expect(f.downloads).toBe(0);
+  await f.controller.upgrade();
+  expect(urls).toEqual([
+    'https://api.github.com/repos/SagerNet/sing-box/git/matching-refs/tags/v1.15.',
+    'https://api.github.com/repos/SagerNet/sing-box/releases/tags/v1.15.0-beta.10',
+  ]);
+  expect(f.alerts).toEqual([]);
+  expect(f.downloads).toBe(1);
+  expect(await f.controller.service.version()).toBe('1.15.0-beta.10');
+  await f.controller.checkForUpdates();
+  expect(f.controller.model.upgradeLabel).toBe('');
+  expect(f.controller.model.canUpgrade).toBe(false);
+  expect(f.checks).toBe(3);
+});
+test('a beta offered before a CLI switch to stable cannot replace the stable core', async () => {
+  const f = await fixture(true, '1.15.0-beta.7');
+  await writeFile(f.paths.core, '1.15.0-beta.6');
+  f.fetcher = async url => url.includes('/matching-refs/') ? Response.json([{ ref: 'refs/tags/v1.15.0-beta.7' }])
+    : Response.json({ ...f.release, prerelease: true });
+  await f.controller.refresh(); await f.controller.checkForUpdates();
+  expect(f.controller.model.canUpgrade).toBe(true);
+  await writeFile(f.paths.core, '1.15.0');
+  await f.controller.upgrade();
+  expect(f.downloads).toBe(0); expect(f.authorized).toEqual([]);
+  expect(f.controller.model.canUpgrade).toBe(false);
+  expect(await f.controller.service.version()).toBe('1.15.0');
 });
 test('equal/newer installed versions keep the update item hidden across status refresh; missing cores can be installed', async () => {
   using lookup = spyOn(externalCore, 'findExternalCore').mockResolvedValue(undefined);

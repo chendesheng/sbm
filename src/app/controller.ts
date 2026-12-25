@@ -7,7 +7,7 @@ import { Service, errorMessage } from '../service';
 import { exists } from '../system';
 import { requireOwner, withDataLock, type Owner } from '../storage';
 import { activatePreparedAsUser, selectAsset, withPreparedInstall } from '../install';
-import { fetchRelease, newerVersion, releaseEndpoint, type Fetcher, type Release } from '../releases';
+import { fetchRelease, findUpdate, type Fetcher, type Release } from '../releases';
 import { download, type Downloader } from '../download';
 import { defaultCacheRoot } from '../cache';
 
@@ -34,9 +34,7 @@ export class AppController {
   private canManage = false;
   private checkSequence = 0;
   private checking = false;
-  private checkFailed = false;
-  private release?: Release;
-  private releaseVersion?: string;
+  private update?: { from: string; version: string; release: Release };
   constructor(
     readonly service: Service,
     readonly owner: Owner,
@@ -51,13 +49,9 @@ export class AppController {
 
   private publish() {
     if (!this.model.busy) {
-      let available = false, failed = this.checkFailed;
-      try {
-        available = this.releaseVersion !== undefined && (this.model.version === 'Not installed'
-          || this.model.version !== 'Checking…' && newerVersion(this.releaseVersion, this.model.version));
-      } catch { failed = true; }
-      this.model.canUpgrade = this.canManage && !this.switching && !this.checking && !failed && available;
-      this.model.upgradeLabel = !this.checking && !failed && available ? `Upgrade to ${this.releaseVersion}` : '';
+      const update = !this.checking && this.update?.from === this.model.version ? this.update : undefined;
+      this.model.canUpgrade = this.canManage && !this.switching && !!update;
+      this.model.upgradeLabel = update ? `Upgrade to ${update.version}` : '';
     }
     this.render(this.model);
   }
@@ -94,33 +88,27 @@ export class AppController {
 
   async checkForUpdates(): Promise<void> {
     const sequence = ++this.checkSequence;
-    this.checking = true; this.checkFailed = false; this.publish();
+    this.checking = true; this.update = undefined; this.publish();
     try {
-      if (await findExternalCore(this.service.paths)) {
-        if (sequence === this.checkSequence) { this.release = undefined; this.releaseVersion = undefined; }
-        return;
-      }
-      const release = await this.latestRelease();
-      const selected = selectAsset(release, this.arch, this.service.paths.kind);
-      // Read the core again so CLI upgrades are reflected on the next opening.
-      const version = await exists(this.service.paths.core) ? await this.service.version() : 'Not installed';
-      if (version !== 'Not installed') newerVersion(selected.version, version);
+      if (await findExternalCore(this.service.paths)) return;
+      const installed = await this.installedVersion();
       if (sequence !== this.checkSequence) return;
-      this.model.version = version;
-      this.release = release; this.releaseVersion = selected.version;
-    } catch {
-      if (sequence === this.checkSequence) this.checkFailed = true;
-    } finally {
+      const from = installed ?? 'Not installed';
+      this.model.version = from;
+      const release = await findUpdate(installed, this.fetcher);
+      if (sequence !== this.checkSequence || this.model.version !== from) return;
+      if (release) {
+        const { version } = selectAsset(release, this.arch, this.service.paths.kind);
+        this.update = { from, version, release };
+      }
+    } catch { /* A failed background check stays hidden until the next opening. */ }
+    finally {
       if (sequence === this.checkSequence) { this.checking = false; this.publish(); }
     }
   }
 
-  private async latestRelease(): Promise<Release> {
-    const response = await this.fetcher(releaseEndpoint());
-    if (!response.ok) throw new Error(`Update check failed: HTTP ${response.status}.`);
-    const release = await response.json() as Release;
-    if (release.prerelease) throw new Error('The latest release is not a stable release.');
-    return release;
+  private async installedVersion(): Promise<string | undefined> {
+    return await exists(this.service.paths.core) ? this.service.version() : undefined;
   }
 
   async changeState(action: SwitchAction): Promise<void> {
@@ -172,18 +160,18 @@ export class AppController {
 
   async upgrade(): Promise<void> {
     if (this.model.busy || this.switching) return;
+    const offered = this.update;
     this.model.busy = true; this.stage('Checking for updates…');
     try {
       requireOwner(this.owner);
       const external = await findExternalCore(this.service.paths);
       if (external) throw externalUpgradeError(external);
-      const release = this.release || await this.latestRelease();
+      const installed = await this.installedVersion();
+      if (offered && offered.from !== (installed ?? 'Not installed')) throw new Error('The installed sing-box version changed. Check for updates again.');
+      const release = offered?.release ?? await findUpdate(installed, this.fetcher);
+      if (!release) { this.alert('sing-box is already up to date.', false); return; }
       const selected = selectAsset(release, this.arch, this.service.paths.kind);
-      this.release = release; this.releaseVersion = selected.version;
-      if (await exists(this.service.paths.core) && !newerVersion(selected.version, await this.service.version())) {
-        this.alert('sing-box is already up to date.', false); return;
-      }
-      await withPreparedInstall(undefined, async directory => {
+      await withPreparedInstall(selected.version, async directory => {
         if (this.abort.signal.aborted) throw new AuthorizationCancelled();
         // Validate the saved config before asking for privileges; activation
         // rechecks the exact archive/config and the running state under its lock.
@@ -194,7 +182,7 @@ export class AppController {
           return this.authorize('upgrade', directory);
         }, this.arch);
       }, this.fetcher, this.arch, this.downloader, this.service.runner, this.cacheRoot, {
-        release, signal: this.abort.signal,
+        release, upgradeFrom: installed, signal: this.abort.signal,
         onStage: label => this.stage(label),
         onProgress: progress => {
           const label = progress.totalBytes ? `${Math.min(100, Math.floor(progress.receivedBytes * 100 / progress.totalBytes))}%` : `${(progress.receivedBytes / 1024 / 1024).toFixed(1)} MB`;
