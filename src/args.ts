@@ -1,14 +1,17 @@
+import { exits, type Exit } from './exit';
+
 export const HELP = `sbm 0.1.4 — sing-box manager
 
 Usage:
   sbm install [--version <version>]  Use an installed sing-box or download a core
   sbm upgrade [--version <version>]  Update an sbm-managed core
-  sbm start [--config <file>]        Start; optionally apply a configuration
-  sbm pause                        Route internet traffic directly and keep private exceptions
-  sbm stop                         Stop sing-box; keep the boot/sign-in setting
-  sbm status                       Show state, version, config and log paths
-  sbm enable                       Enable startup at boot/sign-in; do not start now
-  sbm disable                      Disable startup; do not pause now
+  sbm start [--config <file>]        Start sing-box, optionally applying a configuration
+  sbm exit direct                    Use direct internet access and keep private routes
+  sbm exit dmit|japan|la             Use the selected shared VPS exit
+  sbm stop                           Stop sing-box and keep the boot/sign-in setting
+  sbm status                         Show service state and exit, version, config and log paths
+  sbm enable                         Enable startup at boot/sign-in without starting now
+  sbm disable                        Disable startup without stopping sing-box
   sbm config route list [--priority]
   sbm config route add|remove --outbound direct (--ip <address>|--domain <name>|--domain_suffix <name>) [--priority]
   sbm config backup --file <file.zip>   Back up managed configuration and assets
@@ -20,9 +23,9 @@ start can use an existing sing-box. Run sbm install to download a missing core.
 Linux uses a systemd system service. macOS uses launchd.
 Windows runs sing-box in user mode and can start it at sign-in.
 `;
-export type Command = 'install' | 'upgrade' | 'start' | 'pause' | 'stop' | 'status' | 'enable' | 'disable' | 'help' | 'version' | 'config';
+export type Command = 'install' | 'upgrade' | 'start' | 'exit' | 'stop' | 'status' | 'enable' | 'disable' | 'help' | 'version' | 'config';
 export type RouteArgs = { action: 'list' | 'add' | 'remove'; priority: boolean; field?: 'ip_cidr' | 'domain' | 'domain_suffix'; value?: string; outbound?: string };
-export type Args = { command: Command; value?: string; route?: RouteArgs; configAction?: 'backup' | 'restore' };
+export type Args = { command: Command; exit?: Exit; value?: string; route?: RouteArgs; configAction?: 'backup' | 'restore' };
 export function parseArgs(args: string[]): Args {
   if (!args.length || args.length === 1 && ['--help', '-h', 'help'].includes(args[0])) return { command: 'help' };
   if (args.length === 1 && args[0] === '--version') return { command: 'version' };
@@ -48,8 +51,12 @@ export function parseArgs(args: string[]): Args {
     return { command: 'config', route };
   }
   const command = args[0];
-  if (!['install', 'upgrade', 'start', 'pause', 'stop', 'status', 'enable', 'disable'].includes(command)) throw new Error(`Unknown command: ${command}. Run sbm --help.`);
+  if (!['install', 'upgrade', 'start', 'exit', 'stop', 'status', 'enable', 'disable'].includes(command)) throw new Error(`Unknown command: ${command}. Run sbm --help.`);
   if (args.length === 2 && ['--help', '-h'].includes(args[1])) return { command: 'help' };
+  if (command === 'exit') {
+    if (args.length !== 2 || !exits.includes(args[1] as Exit)) throw new Error('Expected sbm exit direct|dmit|japan|la.');
+    return { command, exit: args[1] as Exit };
+  }
   const option = command === 'install' || command === 'upgrade' ? '--version' : command === 'start' ? '--config' : undefined;
   if (args.length !== 1 && !(option !== undefined && args.length === 3 && args[1] === option && !!args[2] && !args[2].startsWith('--'))) throw new Error(`Invalid arguments for ${command}. Run sbm --help.`);
   return { command: command as Command, value: args[2] };

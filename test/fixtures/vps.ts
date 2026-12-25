@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { managedStorage } from '../../src/storage';
+import { directRoutingReady } from '../../src/routing-mode';
 import { VpsClient, VpsController, vpsOrigin, type ExitMode } from '../../src/app/vps';
 
 // Optional read-only check against the configured private panel.
 if (process.argv.includes('--live')) {
   const storage = await managedStorage();
+  console.log(`Direct routing prepared: ${await directRoutingReady(storage.paths)}`);
   const client = new VpsClient(fetch, await vpsOrigin(storage.paths));
   const [exit, wps] = await Promise.all([client.status(), client.wps()]);
   console.log(`PASS: live VPS status: ${exit.mode}; WPS enabled=${wps.enabled}, running=${wps.running}`);

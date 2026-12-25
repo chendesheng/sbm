@@ -35,10 +35,9 @@ jobs:
           ./dist/sbm start --config examples/config.json
           ./dist/sbm enable
           systemctl is-enabled --quiet sbm-sing-box.service
-          ./dist/sbm pause
-          sudo ./dist/sbm status | grep -F 'State: paused (direct routing; core running)'
-          ./dist/sbm start
+          ./dist/sbm exit direct
           sudo ./dist/sbm status | grep -F 'State: running'
+          sudo ./dist/sbm status | grep -F 'Exit: Direct'
           ./dist/sbm stop
           sudo ./dist/sbm status | grep -F 'State: stopped'
           systemctl is-enabled --quiet sbm-sing-box.service

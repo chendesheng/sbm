@@ -163,14 +163,14 @@ export async function restoreConfig(service: Service, archive: string): Promise<
     const bootEnabled = await service.bootEnabled();
     const oldBoot = paths.kind === 'macos' ? await optionalRead(paths.bootPlist) : undefined;
     const before = await service.state();
-    const wasPaused = !!before.pid && await service.routingPaused();
+    const wasDirect = !!before.pid && await service.isDirectRouting();
     try {
       if (before.loaded) await service.stop();
       for (const [path, data] of contents) await atomicWrite(join(paths.base, path), data);
-      if (wasPaused && !await service.routingPauseReady()) await atomicWrite(paths.config, await prepareRoutingConfig(paths));
+      if (wasDirect && !await service.directRoutingReady()) await atomicWrite(paths.config, await prepareRoutingConfig(paths));
       await service.validate();
       if (manifest.bootEnabled) await service.enable(); else await service.disable();
-      if (before.loaded) { await service.launch(); if (wasPaused) await service.pause(true); }
+      if (before.loaded) { await service.launch(); if (wasDirect) await service.useDirectRouting(true); }
     } catch (error) {
       try {
         await service.stop();
@@ -178,7 +178,7 @@ export async function restoreConfig(service: Service, archive: string): Promise<
         if (paths.kind === 'macos') await restoreFile(paths.bootPlist, oldBoot, 0o644);
         else if (bootEnabled) await service.host.enableBoot();
         else await service.host.disableBoot();
-        if (before.loaded) { await service.launch(); if (wasPaused) await service.pause(true); }
+        if (before.loaded) { await service.launch(); if (wasDirect) await service.useDirectRouting(true); }
       } catch (rollback) { throw new Error(`${errorMessage(error)} Rollback failed: ${errorMessage(rollback)}`); }
       throw new Error(`${errorMessage(error)} Previous configuration and service state restored.`);
     }

@@ -206,13 +206,13 @@ test('service switch responds immediately and serializes rapid changes while the
   const f = await fixture(true); await f.controller.refresh();
   const entered = deferred<void>(), finish = deferred<void>();
   const calls: string[] = [];
-  f.controller.service.routingPauseReady = async () => true;
+  f.controller.service.directRoutingReady = async () => true;
   // Keep the service loaded while routing is paused, as in the real fast path.
   let paused = false;
   f.controller.service.state = async () => ({ loaded: true, pid: 101, state: 'running' });
-  f.controller.service.routingPaused = async () => paused;
-  f.controller.service.pause = async () => { calls.push('pause'); entered.resolve(); await finish.promise; paused = true; };
-  f.controller.service.start = async () => { calls.push('start'); paused = false; return ''; };
+  f.controller.service.isDirectRouting = async () => paused;
+  f.controller.service.useDirectRouting = async () => { calls.push('pause'); entered.resolve(); await finish.promise; paused = true; };
+  f.controller.service.setDirectRouting = async () => { calls.push('start'); paused = false; };
   const changing = f.controller.changeState('pause');
   expect(f.controller.model.switchOn).toBe(false);
   expect(f.controller.model.busy).toBe(false);
@@ -237,9 +237,9 @@ test('a status read started before a click cannot move the switch back', async (
   const entered = deferred<void>(), finish = deferred<void>();
   let reads = 0, paused = false;
   f.controller.service.state = () => ++reads === 1 ? stale.promise : Promise.resolve({ loaded: true, pid: 101, state: 'running' });
-  f.controller.service.routingPaused = async () => paused;
-  f.controller.service.routingPauseReady = async () => true;
-  f.controller.service.pause = async () => { entered.resolve(); await finish.promise; paused = true; };
+  f.controller.service.isDirectRouting = async () => paused;
+  f.controller.service.directRoutingReady = async () => true;
+  f.controller.service.useDirectRouting = async () => { entered.resolve(); await finish.promise; paused = true; };
   const reading = f.controller.refresh();
   const changing = f.controller.changeState('pause'); await entered.promise;
   stale.resolve({ loaded: true, pid: 101, state: 'running' }); await reading;
@@ -251,8 +251,8 @@ test('a status read started before a click cannot move the switch back', async (
 
 test('a failed switch restores observed service state and remains usable', async () => {
   const f = await fixture(true); await f.controller.refresh();
-  f.controller.service.routingPauseReady = async () => true;
-  f.controller.service.pause = async () => { throw new Error('Pause failed'); };
+  f.controller.service.directRoutingReady = async () => true;
+  f.controller.service.useDirectRouting = async () => { throw new Error('Pause failed'); };
   await f.controller.changeState('pause');
   expect(f.controller.model.switchOn).toBe(true);
   expect(f.controller.model.canStart).toBe(true);

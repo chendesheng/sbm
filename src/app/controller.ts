@@ -66,7 +66,7 @@ export class AppController {
     const current = () => sequence === this.refreshSequence && revision === this.model.switchRevision;
     try {
       const state = await this.service.state();
-      const status = state.pid ? await this.service.routingPaused() ? 'paused' : 'running' : state.loaded ? 'waiting' : 'paused';
+      const status = state.pid ? await this.service.isDirectRouting() ? 'paused' : 'running' : state.loaded ? 'waiting' : 'paused';
       const installed = await exists(this.service.paths.core);
       const stamp = installed ? (await stat(this.service.paths.core)).mtimeMs : -1;
       const version = installed ? stamp !== this.stamp ? await this.service.version() : this.model.version : 'Not installed';
@@ -143,10 +143,10 @@ export class AppController {
     requireOwner(this.owner);
     const state = await this.service.state();
     if (action === 'pause' && !state.loaded) return;
-    if (action === 'start' && state.pid || action === 'pause' && await this.service.routingPauseReady()) {
+    if (action === 'start' && state.pid || action === 'pause' && await this.service.directRoutingReady()) {
       await withDataLock(this.service.paths, this.owner, async () => {
-        if (action === 'start') await this.service.start();
-        else await this.service.pause();
+        if (action === 'start') await this.service.setDirectRouting(false);
+        else await this.service.useDirectRouting();
       });
       return;
     }

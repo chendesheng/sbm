@@ -4,13 +4,13 @@ import { join } from 'node:path';
 import { atomicWrite, optionalRead, type Paths } from './system';
 import { PANEL_HOST, PANEL_PORT, panelAddress } from './vps-panel';
 
-export const PAUSED_MODE = 'sbm-direct';
+export const DIRECT_MODE = 'sbm-direct';
 // These tags are stored in existing sing-box configurations. Keep them stable.
 const DIRECT = 'sbm-pause-direct';
 const DNS = 'sbm-pause-dns';
 const INTERNAL_CIDR = '100.96.0.0/24';
 type Config = Record<string, any>;
-const setupError = 'Routing pause is not configured. Use Pause once to authorize its setup.';
+const setupError = 'Direct routing is not configured. Run sbm exit direct to authorize setup.';
 
 export async function readConfig(paths: Paths): Promise<Config> {
   try { return JSON.parse(await readFile(paths.config, 'utf8')); }
@@ -45,7 +45,7 @@ function intersectsInternal(cidr: unknown): boolean {
 // Opt in only when this profile explicitly keeps a private resolver ahead of the direct override.
 function privatePolicies(config: Config): Config[] {
   const dns = config.dns?.rules || [];
-  const offset = dns.findIndex((r: Config) => r.clash_mode === PAUSED_MODE);
+  const offset = dns.findIndex((r: Config) => r.clash_mode === DIRECT_MODE);
   return offset < 0 ? [] : dns.slice(0, offset);
 }
 function usesMagicDNS(config: Config): boolean {
@@ -70,10 +70,10 @@ function directRouteRules(config: Config): Config[] {
     if (!rule.invert && rule.type !== 'logical') {
       if (magic && (rule.action === 'reject' || rule.action === 'resolve' && rule.server === 'magicdns')
           && policies.some(r => r.server === 'magicdns' && Array.isArray(r.domain)
-            && r.domain.length && same(r.domain, rule.domain))) return [{ ...rule, clash_mode: PAUSED_MODE }];
+            && r.domain.length && same(r.domain, rule.domain))) return [{ ...rule, clash_mode: DIRECT_MODE }];
       if (lan && (same(rule.rule_set, ['internal-lan-domains'])
           || rule.action === 'resolve' && rule.server === 'private-dns' && same(rule.domain_suffix, ['internal']))) {
-        return [{ ...rule, clash_mode: PAUSED_MODE }];
+        return [{ ...rule, clash_mode: DIRECT_MODE }];
       }
     }
     const internal = cidrs.filter((c: string) => intersectsInternal(c)
@@ -81,7 +81,7 @@ function directRouteRules(config: Config): Config[] {
     if (!internal.length) return [];
     const copy: Config = internal.length === cidrs.length ? { ...rule }
       : { ...rule, ip_cidr: Array.isArray(rule.ip_cidr) ? internal : internal[0] };
-    return [{ ...copy, clash_mode: PAUSED_MODE }];
+    return [{ ...copy, clash_mode: DIRECT_MODE }];
   });
 }
 // The control panel's numeric address is public, but its listener is only
@@ -94,24 +94,24 @@ function panelRoute(config: Config): Config | undefined {
     && (!rule.action || rule.action === 'route') && typeof rule.outbound === 'string'
     && Object.keys(rule).every(key => ['domain', 'domain_suffix', 'outbound', 'action'].includes(key)));
   if (!route || !config.outbounds?.some((out: Config) => out.tag === route.outbound && !['direct', 'block', 'dns'].includes(out.type))) return;
-  return { clash_mode: PAUSED_MODE, network: 'tcp', ip_cidr: [`${ip}/32`], port: PANEL_PORT, action: 'route', outbound: route.outbound };
+  return { clash_mode: DIRECT_MODE, network: 'tcp', ip_cidr: [`${ip}/32`], port: PANEL_PORT, action: 'route', outbound: route.outbound };
 }
 function routeRules(config: Config, layout: 'current' | 'without-panel' | 'original' = 'current') {
   const panel = layout === 'current' ? panelRoute(config) : undefined;
   return [
-    { clash_mode: PAUSED_MODE, port: 53, action: 'hijack-dns' },
+    { clash_mode: DIRECT_MODE, port: 53, action: 'hijack-dns' },
     ...(layout === 'original' ? [] : directRouteRules(config)),
     ...(panel ? [panel] : []),
-    { clash_mode: PAUSED_MODE, action: 'route', outbound: DIRECT },
+    { clash_mode: DIRECT_MODE, action: 'route', outbound: DIRECT },
   ];
 }
-function dnsRule() { return { clash_mode: PAUSED_MODE, action: 'route', server: DNS, disable_cache: true }; }
+function dnsRule() { return { clash_mode: DIRECT_MODE, action: 'route', server: DNS, disable_cache: true }; }
 function directDnsRules(config: Config): Config[] {
   // Local host records remain valid when routing changes. Sending these names
   // upstream can create an OS/browser negative cache that outlives direct mode.
   const hosts = (config.dns?.servers || []).filter((server: Config) => server.type === 'hosts' && server.tag);
   return [...hosts.map((server: Config) => ({
-    clash_mode: PAUSED_MODE, preferred_by: server.tag, action: 'route', server: server.tag,
+    clash_mode: DIRECT_MODE, preferred_by: server.tag, action: 'route', server: server.tag,
   })), dnsRule()];
 }
 function same(value: unknown, expected: unknown): boolean {
@@ -132,7 +132,7 @@ function dnsRulesOffset(config: Config, rules: Config[]): number {
   const existing: Config[] = config.dns?.rules || [];
   // Explicit DNS policies may precede the managed direct routing block, for example a
   // private zone whose authoritative resolver must remain reachable in direct mode.
-  const offset = existing.findIndex(rule => rule.clash_mode === PAUSED_MODE);
+  const offset = existing.findIndex(rule => rule.clash_mode === DIRECT_MODE);
   return offset >= 0 && rules.every((rule, index) => matches(existing[offset + index], rule)) ? offset : -1;
 }
 function routeRulesMatch(config: Config, rules: Config[]): boolean {
@@ -151,7 +151,7 @@ function legacyRouteBlock(config: Config): Config[] | undefined {
   return [routeRules(config), routeRules(config, 'without-panel'), routeRules(config, 'original')].find(route =>
     [directDnsRules(config), [dnsRule()]].some(dns => preparedWith(config, route, dns)));
 }
-export async function routingPauseReady(paths: Paths, allowLegacy = false): Promise<boolean> {
+export async function directRoutingReady(paths: Paths, allowLegacy = false): Promise<boolean> {
   let config: Config;
   try { config = JSON.parse(await readFile(paths.config, 'utf8')); }
   catch (error) { if (error instanceof SyntaxError) return false; throw error; }
@@ -183,7 +183,7 @@ export async function prepareRoutingConfig(paths: Paths): Promise<string> {
     }
     return JSON.stringify(config, null, 2) + '\n';
   }
-  if (JSON.stringify(config).includes(`"clash_mode":"${PAUSED_MODE}"`) || config.outbounds?.some((x: Config) => x.tag === DIRECT)
+  if (JSON.stringify(config).includes(`"clash_mode":"${DIRECT_MODE}"`) || config.outbounds?.some((x: Config) => x.tag === DIRECT)
       || config.dns?.servers?.some((x: Config) => x.tag === DNS)) throw new Error('Configuration uses reserved sbm routing names. Remove the conflicting entries before setup.');
   config.experimental ??= {};
   config.experimental.clash_api ??= {};
@@ -243,23 +243,23 @@ export class RoutingMode {
     if (!data.mode) throw new Error('Routing controller returned no mode.');
     return data.mode;
   }
-  async paused(): Promise<boolean> {
-    if (!await routingPauseReady(this.paths, true)) return false;
-    return await this.mode() === PAUSED_MODE;
+  async isDirect(): Promise<boolean> {
+    if (!await directRoutingReady(this.paths, true)) return false;
+    return await this.mode() === DIRECT_MODE;
   }
   async change(direct: boolean, preserveResume = false): Promise<void> {
     const before = await this.mode();
     const statePath = join(this.paths.base, 'routing-resume.json');
-    let next = PAUSED_MODE;
+    let next = DIRECT_MODE;
     if (direct) {
       // Save before changing the mode; repeated Direct selections must preserve the original mode.
-      if (before !== PAUSED_MODE && !(preserveResume && await optionalRead(statePath))) await atomicWrite(statePath, JSON.stringify({ mode: before }) + '\n');
+      if (before !== DIRECT_MODE && !(preserveResume && await optionalRead(statePath))) await atomicWrite(statePath, JSON.stringify({ mode: before }) + '\n');
     } else {
       const saved = await optionalRead(statePath);
-      if (before !== PAUSED_MODE && !saved) return;
+      if (before !== DIRECT_MODE && !saved) return;
       const config = await readConfig(this.paths);
-      next = before !== PAUSED_MODE ? before : saved ? JSON.parse(saved.toString()).mode : config.experimental?.clash_api?.default_mode || 'rule';
-      if (typeof next !== 'string' || !next || next === PAUSED_MODE) throw new Error('Invalid saved routing resume mode.');
+      next = before !== DIRECT_MODE ? before : saved ? JSON.parse(saved.toString()).mode : config.experimental?.clash_api?.default_mode || 'rule';
+      if (typeof next !== 'string' || !next || next === DIRECT_MODE) throw new Error('Invalid saved routing resume mode.');
     }
     await this.request('/configs', 'PATCH', JSON.stringify({ mode: next }));
     if (await this.mode() !== next) throw new Error('sing-box did not apply the requested routing mode.');

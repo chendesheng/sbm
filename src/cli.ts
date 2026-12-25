@@ -1,3 +1,4 @@
+import { selectExit } from './exit';
 import { spawn } from 'node:child_process';
 import { appendFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
@@ -112,7 +113,7 @@ async function main(): Promise<number> {
   const bootLabel = isWindows() ? 'Start at sign-in' : 'Boot startup';
   if (storage.legacy && !isPrivileged()) {
     console.log('A one-time administrator authorization is needed to move sbm files into your user Library.');
-    console.log('Migration pauses and restarts a running sing-box service and can disconnect remote sessions. Use local access or an independent connection.');
+    console.log('Migration restarts a running sing-box service and can disconnect remote sessions. Use local access or an independent connection.');
   }
   if (installing && !isPrivileged()) {
     return withPreparedInstall(args.value, async directory => {
@@ -135,15 +136,15 @@ async function main(): Promise<number> {
         await withDataLock(paths, storage.owner, async () => console.log(await service.start())); return 0;
       }
     }
-    if (args.command === 'pause' && !(await service.state()).loaded) { console.log(`sing-box paused. ${bootLabel} preserved.`); return 0; }
     if (args.command === 'stop' && !(await service.state()).loaded) { console.log(`sing-box is not running. ${bootLabel} preserved.`); return 0; }
     if (args.command === 'disable' && !await service.bootEnabled()) { console.log(`${bootLabel} disabled. Current running state unchanged.`); return 0; }
   }
-  const pauseSetup = args.command === 'pause' && !await service.routingPauseReady();
-  if (pauseSetup) console.log(!isMacos()
-    ? 'One-time routing pause setup restarts sing-box. Later Pause/Start switches do not restart it.'
-    : 'One-time routing pause setup requires a service restart. Future Pause/Start switches need no administrator password.');
-  const protectedAction = ['start', 'stop', 'enable', 'disable'].includes(args.command) || pauseSetup || args.command === 'config' && args.configAction === 'restore';
+  if (args.command === 'exit' && !(await service.state()).pid) throw new Error('sing-box is not running. Run sbm start first.');
+  const routingSetup = args.exit === 'direct' && !await service.directRoutingReady();
+  if (routingSetup) console.log(!isMacos()
+    ? 'One-time direct routing setup restarts sing-box. Later exit changes keep it running.'
+    : 'One-time direct routing setup restarts sing-box. Later exit changes need no administrator password.');
+  const protectedAction = ['start', 'stop', 'enable', 'disable'].includes(args.command) || routingSetup || args.command === 'config' && args.configAction === 'restore';
   if (protectedAction && !isPrivileged()) return elevate(raw);
   if (isMacos() && isPrivileged()) await preparePrivileged(service, storage.owner, storage.legacy);
   else if (!installing && !await exists(paths.base)) throw new Error('No saved configuration. Run sbm install and sbm start --config <file> first.');
@@ -160,9 +161,7 @@ async function main(): Promise<number> {
         break;
       }
       case 'start': console.log(await service.start(args.value)); break;
-      case 'pause':
-        if (pauseSetup) await service.prepareRoutingPause();
-        await service.pause(); console.log('Paused. Internet traffic routes directly. Private routing exceptions stay active.'); break;
+      case 'exit': console.log(await selectExit(service, args.exit!, routingSetup)); break;
       case 'stop':
         await service.stop(); console.log(`Stopped: sing-box is no longer running. ${bootLabel} preserved.`); break;
       case 'enable': await service.enable(); console.log(`${bootLabel} enabled. Current running state unchanged.`); break;

@@ -8,7 +8,7 @@ import { gunzipSync } from 'node:zlib';
 import { Paths, type Runner, type Result, run, exists, withLock } from '../src/system';
 import { Service, plist } from '../src/service';
 import { launchdLogArguments } from '../src/hosts/launchd-logs';
-import { parseArgs } from '../src/args';
+import { HELP, parseArgs } from '../src/args';
 import { install, releaseEndpoint, selectAsset, withPreparedInstall, activatePreparedInstall, activatePreparedAsUser, type Fetcher } from '../src/install';
 import type { Downloader } from '../src/download';
 
@@ -67,6 +67,15 @@ describe('arguments', () => {
   test('upgrade retains its operation and accepts the same version option', () => {
     expect(parseArgs(['upgrade', '--version', '1.14.4'])).toEqual({ command: 'upgrade', value: '1.14.4' });
   });
+  test('exit accepts exactly four choices and rejects the removed commands', () => {
+    for (const exit of ['direct', 'dmit', 'japan', 'la'] as const) expect(parseArgs(['exit', exit])).toEqual({ command: 'exit', exit });
+    for (const args of [['exit'], ['exit', 'off'], ['exit', 'direct', 'extra'], ['pause'], ['pause', '--help'], ['proxy'], ['proxy', 'on'], ['proxy', 'off']])
+      expect(() => parseArgs(args)).toThrow();
+    expect(HELP).toContain('sbm exit direct');
+    expect(HELP).toContain('sbm exit dmit|japan|la');
+    expect(HELP).not.toContain('pause');
+    expect(HELP).not.toContain('sbm proxy');
+  });
   test('accepts stop and rejects removed and malformed commands', () => {
     expect(parseArgs(['stop'])).toEqual({ command: 'stop', value: undefined });
     for (const args of [['logs'], ['stop', '--config', 'a'], ['start', '--config'], ['pause', '--config', 'a'], ['install', '--config', 'a']]) expect(() => parseArgs(args)).toThrow();
@@ -81,6 +90,12 @@ describe('service', () => {
   test('requires the first configuration', async () => {
     const f = await fixture(); await rm(f.paths.config);
     await expect(f.service.start()).rejects.toThrow('--config'); expect(f.launches).toBe(0);
+  });
+  test('exit selections cannot start a stopped service, even with setup authorization', async () => {
+    const f = await fixture();
+    await expect(f.service.setDirectRouting(false)).rejects.toThrow('sbm start');
+    await expect(f.service.setDirectRouting(true, true)).rejects.toThrow('sbm start');
+    expect(f.launches).toBe(0);
   });
   test('repeated start and lifecycle stop do not duplicate launches; boot setting survives', async () => {
     const f = await fixture();

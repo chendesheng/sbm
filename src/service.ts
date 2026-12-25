@@ -2,7 +2,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { readFile, rm } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { Paths, type Runner, checked, exists, atomicWrite, optionalRead, restoreFile } from './system';
-import { RoutingMode, routingPauseReady, prepareRoutingConfig } from './routing-mode';
+import { RoutingMode, directRoutingReady, prepareRoutingConfig } from './routing-mode';
 import { createServiceHost, type ServiceHost } from './hosts';
 
 export type { ServiceState } from './hosts/types';
@@ -46,17 +46,29 @@ export class Service {
     } catch { /* Service stdout/stderr locations are still reported. */ }
   }
 
-  async routingPauseReady() { return routingPauseReady(this.paths); }
-  async routingPaused() { return new RoutingMode(this.paths).paused(); }
+  async directRoutingReady() { return directRoutingReady(this.paths); }
+  async isDirectRouting() { return new RoutingMode(this.paths).isDirect(); }
 
-  async pause(preserveResume = false) {
-    if (!(await this.state()).loaded) return;
+  async useDirectRouting(preserveResume = false) {
     await new RoutingMode(this.paths).change(true, preserveResume);
   }
 
-  async prepareRoutingPause() {
-    if (await this.routingPauseReady()) return;
-    const candidate = `${this.paths.config}.${crypto.randomUUID()}.pause-setup`;
+  async setDirectRouting(direct: boolean, allowSetup = false): Promise<void> {
+    if (!(await this.state()).pid) throw new Error('sing-box is not running. Run sbm start first.');
+    if (direct) {
+      // A setup restart can reset the controller mode. Keep the original
+      // return mode if the old profile was already routing directly.
+      const wasDirect = allowSetup && await this.isDirectRouting();
+      if (allowSetup) await this.prepareDirectRouting();
+      await this.useDirectRouting(wasDirect);
+      return;
+    }
+    if (await directRoutingReady(this.paths, true)) await new RoutingMode(this.paths).change(false);
+  }
+
+  private async prepareDirectRouting() {
+    if (await this.directRoutingReady()) return;
+    const candidate = `${this.paths.config}.${crypto.randomUUID()}.direct-setup`;
     try {
       await atomicWrite(candidate, await prepareRoutingConfig(this.paths));
       await this.start(candidate);
@@ -91,15 +103,8 @@ export class Service {
   async start(source?: string): Promise<string> {
     await this.requireCore();
     const before = await this.state();
-    if (!source && before.pid) {
-      const routing = new RoutingMode(this.paths);
-      if (await routingPauseReady(this.paths, true) && (await routing.paused() || await routing.pendingResume())) {
-        await routing.change(false);
-        return 'sing-box resumed. Normal routing restored.';
-      }
-      return 'sing-box is already running.';
-    }
-    const wasPaused = !!before.pid && await this.routingPaused();
+    if (!source && before.pid) return 'sing-box is already running.';
+    const wasDirect = !!before.pid && await this.isDirectRouting();
     const old = await optionalRead(this.paths.config);
     const candidate = `${this.paths.config}.${crypto.randomUUID()}.candidate`;
     try {
@@ -113,14 +118,13 @@ export class Service {
       try {
         if (source) await atomicWrite(this.paths.config, await readFile(candidate));
         await this.launch();
-        if (await this.routingPaused()) await new RoutingMode(this.paths).change(false);
       } catch (error) {
         try {
           await this.stop();
           await restoreFile(this.paths.config, old);
           if (before.loaded && old) {
             await this.launch();
-            if (wasPaused) await this.pause(true);
+            if (wasDirect) await this.useDirectRouting(true);
           }
         } catch (rollback) {
           throw new Error(`${errorMessage(error)} Rollback failed: ${errorMessage(rollback)}`);

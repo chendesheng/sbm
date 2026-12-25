@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Paths } from '../src/system';
-import { PAUSED_MODE, RoutingMode, prepareRoutingConfig, routingPauseReady } from '../src/routing-mode';
+import { DIRECT_MODE, RoutingMode, prepareRoutingConfig, directRoutingReady } from '../src/routing-mode';
 import { Service } from '../src/service';
 import { AppController } from '../src/app/controller';
 
@@ -49,19 +49,19 @@ test('setup puts direct traffic and DNS ahead of existing rules and preserves no
   expect(config.route.rules.slice(2)).toEqual(f.original.route.rules);
   expect(config.dns.rules.slice(1)).toEqual(f.original.dns.rules);
   expect(config.dns.servers[0]).toEqual(f.original.dns.servers[0]);
-  expect(config.route.rules[0]).toEqual({ clash_mode: PAUSED_MODE, port: 53, action: 'hijack-dns' });
-  expect(config.route.rules[1]).toEqual({ clash_mode: PAUSED_MODE, action: 'route', outbound: 'sbm-pause-direct' });
+  expect(config.route.rules[0]).toEqual({ clash_mode: DIRECT_MODE, port: 53, action: 'hijack-dns' });
+  expect(config.route.rules[1]).toEqual({ clash_mode: DIRECT_MODE, action: 'route', outbound: 'sbm-pause-direct' });
   expect(config.outbounds[1].domain_resolver).toBe(config.dns.rules[0].server);
-  expect(await routingPauseReady(f.paths)).toBe(true);
+  expect(await directRoutingReady(f.paths)).toBe(true);
   expect(await prepareRoutingConfig(f.paths)).toBe(f.prepared);
 });
-test('Pause closes old connections and Start restores the previous mode, including after repeated Pause', async () => {
+test('Direct closes old connections and a VPS exit restores the previous mode after repeated switches', async () => {
   const f = await fixture(); await f.routing.change(true); await f.routing.change(true);
-  expect(f.mode).toBe(PAUSED_MODE); expect(await f.routing.paused()).toBe(true);
+  expect(f.mode).toBe(DIRECT_MODE); expect(await f.routing.isDirect()).toBe(true);
   expect(f.closes).toBe(2);
   await f.routing.change(false);
   expect(f.mode).toBe('Global'); expect(f.closes).toBe(3);
-  expect(await f.routing.paused()).toBe(false);
+  expect(await f.routing.isDirect()).toBe(false);
   await f.routing.change(false); expect(f.closes).toBe(3);
 });
 test('failed or ignored mode changes are reported without closing connections', async () => {
@@ -74,7 +74,7 @@ test('failed or ignored mode changes are reported without closing connections', 
 test('connection cleanup failures report the changed state and can be retried', async () => {
   const f = await fixture(); f.failClose = true;
   await expect(f.routing.change(true)).rejects.toThrow('Routing mode changed');
-  expect(await f.routing.paused()).toBe(true);
+  expect(await f.routing.isDirect()).toBe(true);
   f.failClose = false; await f.routing.change(true); await f.routing.change(false);
   expect(f.mode).toBe('Global');
 });
@@ -117,21 +117,21 @@ test('lifecycle reapplication preserves the original resume mode after a core re
 });
 test('setup recognizes reordered JSON keys but rejects a changed resolver', async () => {
   const f = await fixture(); const config = JSON.parse(f.prepared);
-  config.route.rules[0] = { action: 'hijack-dns', port: 53, clash_mode: PAUSED_MODE };
-  await writeFile(f.paths.config, JSON.stringify(config)); expect(await routingPauseReady(f.paths)).toBe(true);
+  config.route.rules[0] = { action: 'hijack-dns', port: 53, clash_mode: DIRECT_MODE };
+  await writeFile(f.paths.config, JSON.stringify(config)); expect(await directRoutingReady(f.paths)).toBe(true);
   config.dns.servers[1].detour = 'proxy';
-  await writeFile(f.paths.config, JSON.stringify(config)); expect(await routingPauseReady(f.paths)).toBe(false);
+  await writeFile(f.paths.config, JSON.stringify(config)); expect(await directRoutingReady(f.paths)).toBe(false);
   await expect(prepareRoutingConfig(f.paths)).rejects.toThrow('reserved');
 });
 
-test('existing direct route-set tags do not collide with the pause mode name', async () => {
+test('existing direct route-set tags do not collide with the direct mode name', async () => {
   const f = await fixture();
   await writeFile(f.paths.config, JSON.stringify({ ...f.original, route: { rules: [{ rule_set: 'sbm-direct-priority', outbound: 'direct' }] } }));
   const config = JSON.parse(await prepareRoutingConfig(f.paths));
   expect(config.route.rules[2].rule_set).toBe('sbm-direct-priority');
 });
 
-test('preserves every configured hosts resolver during Pause without changing normal DNS policy', async () => {
+test('preserves every configured hosts resolver in direct mode without changing normal DNS policy', async () => {
   const f = await fixture();
   const config = JSON.parse(f.prepared);
   const hosts = [
@@ -140,17 +140,17 @@ test('preserves every configured hosts resolver during Pause without changing no
   ];
   config.dns.servers.push(...hosts);
   await writeFile(f.paths.config, JSON.stringify(config));
-  expect(await routingPauseReady(f.paths)).toBe(false);
+  expect(await directRoutingReady(f.paths)).toBe(false);
   const upgraded = JSON.parse(await prepareRoutingConfig(f.paths));
   expect(upgraded.dns.rules.slice(0, 2)).toEqual(hosts.map(server => ({
-    clash_mode: PAUSED_MODE, preferred_by: server.tag, action: 'route', server: server.tag,
+    clash_mode: DIRECT_MODE, preferred_by: server.tag, action: 'route', server: server.tag,
   })));
   expect(upgraded.dns.rules.slice(2)).toEqual(config.dns.rules);
   expect(upgraded.dns.servers).toEqual(config.dns.servers);
   expect(upgraded.route).toEqual(config.route);
   expect(upgraded.experimental).toEqual(config.experimental);
   await writeFile(f.paths.config, JSON.stringify(upgraded, null, 2) + '\n');
-  expect(await routingPauseReady(f.paths)).toBe(true);
+  expect(await directRoutingReady(f.paths)).toBe(true);
   expect(JSON.parse(await prepareRoutingConfig(f.paths))).toEqual(upgraded);
 });
 
@@ -161,18 +161,18 @@ test('old configurations remain readable and resumable before the DNS setup upgr
   await writeFile(f.paths.config, JSON.stringify(config));
   await writeFile(f.paths.core, 'core');
   await f.routing.change(true);
-  expect(await f.routing.paused()).toBe(true);
-  expect(await routingPauseReady(f.paths)).toBe(false);
+  expect(await f.routing.isDirect()).toBe(true);
+  expect(await directRoutingReady(f.paths)).toBe(false);
   const service = new Service(f.paths, async args => {
     expect(args).toEqual(['/bin/launchctl', 'print', f.paths.target]);
     return { code: 0, stderr: '', stdout: 'state = running\npid = 101\n' };
   });
-  expect(await service.start()).toContain('resumed');
+  await service.setDirectRouting(false);
   expect(f.mode).toBe('Global');
   expect(await f.routing.pendingResume()).toBe(false);
 });
 
-test('Pause keeps configured 100.96.0.* routes ahead of the direct override', async () => {
+test('Direct mode keeps configured 100.96.0.* routes ahead of the direct override', async () => {
   const f = await fixture();
   const internal = [
     {
@@ -186,37 +186,37 @@ test('Pause keeps configured 100.96.0.* routes ahead of the direct override', as
   await writeFile(f.paths.config, JSON.stringify(config));
   const prepared = JSON.parse(await prepareRoutingConfig(f.paths));
   expect(prepared.route.rules.slice(0, 4)).toEqual([
-    { clash_mode: PAUSED_MODE, port: 53, action: 'hijack-dns' },
-    { clash_mode: PAUSED_MODE, ...internal[0] },
-    { clash_mode: PAUSED_MODE, ...internal[1] },
-    { clash_mode: PAUSED_MODE, action: 'route', outbound: 'sbm-pause-direct' },
+    { clash_mode: DIRECT_MODE, port: 53, action: 'hijack-dns' },
+    { clash_mode: DIRECT_MODE, ...internal[0] },
+    { clash_mode: DIRECT_MODE, ...internal[1] },
+    { clash_mode: DIRECT_MODE, action: 'route', outbound: 'sbm-pause-direct' },
   ]);
   expect(prepared.route.rules.slice(4)).toEqual(config.route.rules);
   await writeFile(f.paths.config, JSON.stringify(prepared));
-  expect(await routingPauseReady(f.paths)).toBe(true);
+  expect(await directRoutingReady(f.paths)).toBe(true);
   expect(JSON.parse(await prepareRoutingConfig(f.paths))).toEqual(prepared);
 });
 
-test('old routing pause setup remains readable, resumable, and upgrades with internal routes preserved', async () => {
+test('old direct routing setup remains readable, resumable, and upgrades with internal routes preserved', async () => {
   const f = await fixture();
   const config = JSON.parse(f.prepared);
-  config.route.rules[1] = { clash_mode: PAUSED_MODE, action: 'route', outbound: 'sbm-pause-direct' };
+  config.route.rules[1] = { clash_mode: DIRECT_MODE, action: 'route', outbound: 'sbm-pause-direct' };
   config.route.rules.push({ ip_cidr: ['100.96.0.0/24'], action: 'route', outbound: 'private-mesh' });
   await writeFile(f.paths.config, JSON.stringify(config));
-  expect(await routingPauseReady(f.paths)).toBe(false);
-  expect(await routingPauseReady(f.paths, true)).toBe(true);
+  expect(await directRoutingReady(f.paths)).toBe(false);
+  expect(await directRoutingReady(f.paths, true)).toBe(true);
   await f.routing.change(true);
-  expect(await f.routing.paused()).toBe(true);
+  expect(await f.routing.isDirect()).toBe(true);
   await f.routing.change(false);
   const upgraded = JSON.parse(await prepareRoutingConfig(f.paths));
   expect(upgraded.route.rules.slice(0, 3)).toEqual([
-    { clash_mode: PAUSED_MODE, port: 53, action: 'hijack-dns' },
-    { clash_mode: PAUSED_MODE, ip_cidr: ['100.96.0.0/24'], action: 'route', outbound: 'private-mesh' },
-    { clash_mode: PAUSED_MODE, action: 'route', outbound: 'sbm-pause-direct' },
+    { clash_mode: DIRECT_MODE, port: 53, action: 'hijack-dns' },
+    { clash_mode: DIRECT_MODE, ip_cidr: ['100.96.0.0/24'], action: 'route', outbound: 'private-mesh' },
+    { clash_mode: DIRECT_MODE, action: 'route', outbound: 'sbm-pause-direct' },
   ]);
   expect(upgraded.route.rules.slice(3)).toEqual(config.route.rules.slice(2));
   await writeFile(f.paths.config, JSON.stringify(upgraded));
-  expect(await routingPauseReady(f.paths)).toBe(true);
+  expect(await directRoutingReady(f.paths)).toBe(true);
 });
 
 test('Direct keeps the configured numeric VPS panel on its private outbound and upgrades an existing private block once', async () => {
@@ -224,21 +224,21 @@ test('Direct keeps the configured numeric VPS panel on its private outbound and 
   const config = JSON.parse(f.prepared);
   config.outbounds.push({ type: 'selector', tag: 'panel-route', outbounds: ['remote'] });
   config.dns.servers.push({ type: 'hosts', tag: 'static', predefined: { 'vps.internal': ['192.0.2.42'] } });
-  config.dns.rules.unshift({ clash_mode: PAUSED_MODE, preferred_by: 'static', action: 'route', server: 'static' });
+  config.dns.rules.unshift({ clash_mode: DIRECT_MODE, preferred_by: 'static', action: 'route', server: 'static' });
   const internal = { ip_cidr: ['100.96.0.0/24'], action: 'route', outbound: 'private-mesh' };
   config.route.rules.push(internal, { domain: ['vps.internal', 'vpn.internal'], domain_suffix: ['example.com'], outbound: 'panel-route' });
-  config.route.rules.splice(1, 0, { ...internal, clash_mode: PAUSED_MODE });
+  config.route.rules.splice(1, 0, { ...internal, clash_mode: DIRECT_MODE });
   await writeFile(f.paths.config, JSON.stringify(config));
-  expect(await routingPauseReady(f.paths)).toBe(false);
-  expect(await routingPauseReady(f.paths, true)).toBe(true);
+  expect(await directRoutingReady(f.paths)).toBe(false);
+  expect(await directRoutingReady(f.paths, true)).toBe(true);
   await f.routing.change(true);
-  expect(await f.routing.paused()).toBe(true);
+  expect(await f.routing.isDirect()).toBe(true);
   const updated = JSON.parse(await prepareRoutingConfig(f.paths));
-  const exception = { clash_mode: PAUSED_MODE, network: 'tcp', ip_cidr: ['192.0.2.42/32'], port: 8787, action: 'route', outbound: 'panel-route' };
+  const exception = { clash_mode: DIRECT_MODE, network: 'tcp', ip_cidr: ['192.0.2.42/32'], port: 8787, action: 'route', outbound: 'panel-route' };
   config.route.rules.splice(2, 0, exception);
   expect(updated).toEqual(config);
   await writeFile(f.paths.config, JSON.stringify(updated));
-  expect(await routingPauseReady(f.paths)).toBe(true);
+  expect(await directRoutingReady(f.paths)).toBe(true);
   expect(JSON.parse(await prepareRoutingConfig(f.paths))).toEqual(updated);
 
   const guard = new RoutingMode(f.paths, (async (url: string, init: RequestInit) => {
@@ -265,13 +265,13 @@ test('a hosts entry alone or a restricted domain route cannot create a general p
   expect(updated.route.rules.some((rule: any) => rule.port === 8787)).toBe(false);
 });
 
-test('explicit DNS policies before the Pause block survive setup and mode switches', async () => {
+test('explicit DNS policies before the direct routing block survive setup and mode switches', async () => {
   const f = await fixture();
   const config = JSON.parse(f.prepared);
   const policy = { domain_suffix: ['devices.test'], action: 'route', server: 'original' };
   config.dns.rules.unshift(policy);
   await writeFile(f.paths.config, JSON.stringify(config));
-  expect(await routingPauseReady(f.paths)).toBe(true);
+  expect(await directRoutingReady(f.paths)).toBe(true);
   expect(JSON.parse(await prepareRoutingConfig(f.paths))).toEqual(config);
   await f.routing.change(true); await f.routing.change(false);
   expect(f.mode).toBe('Global');
@@ -285,17 +285,17 @@ test('explicit DNS policies before the Pause block survive setup and mode switch
   expect(upgraded.dns.rules.slice(2)).toEqual(config.dns.rules.slice(1));
 });
 
-test('a DNS exception cannot hide a damaged managed Pause block', async () => {
+test('a DNS exception cannot hide a damaged managed direct routing block', async () => {
   const f = await fixture();
   const config = JSON.parse(f.prepared);
   config.dns.rules.unshift({ domain_suffix: ['devices.test'], server: 'original' });
   config.dns.rules[1].server = 'original';
   await writeFile(f.paths.config, JSON.stringify(config));
-  expect(await routingPauseReady(f.paths)).toBe(false);
+  expect(await directRoutingReady(f.paths)).toBe(false);
   await expect(prepareRoutingConfig(f.paths)).rejects.toThrow('reserved');
 });
 
-test('internet Pause mirrors scoped private policies and only resets public connections', async () => {
+test('Direct mirrors scoped private policies and only resets public connections', async () => {
   const f = await fixture();
   const domain = ['dell', 'dell.example.ts.net'];
   const policies = [
@@ -318,9 +318,9 @@ test('internet Pause mirrors scoped private policies and only resets public conn
   const c = JSON.parse(f.prepared);
   c.dns.rules.unshift(...policies);
   c.route.rules.push(...normal);
-  c.route.rules.splice(1, 0, ...privateRules.map(rule => ({ ...rule, clash_mode: PAUSED_MODE })));
+  c.route.rules.splice(1, 0, ...privateRules.map(rule => ({ ...rule, clash_mode: DIRECT_MODE })));
   await writeFile(f.paths.config, JSON.stringify(c));
-  expect(await routingPauseReady(f.paths)).toBe(true);
+  expect(await directRoutingReady(f.paths)).toBe(true);
   expect(JSON.parse(await prepareRoutingConfig(f.paths))).toEqual(c);
   const connections = ['100.64.1.1', '100.96.0.14', '192.168.8.77', '172.16.4.1', 'fd00::2',
     '127.0.0.1', '10.0.0.1', '203.0.113.5', '2001:db8::1'].map((destinationIP, id) =>
@@ -339,6 +339,6 @@ test('internet Pause mirrors scoped private policies and only resets public conn
     'DELETE /connections/7', 'DELETE /connections/8', 'DELETE /connections/7', 'DELETE /connections/8']);
   c.route.rules.splice(2, 1);
   await writeFile(f.paths.config, JSON.stringify(c));
-  expect(await routingPauseReady(f.paths)).toBe(false);
+  expect(await directRoutingReady(f.paths)).toBe(false);
   await expect(prepareRoutingConfig(f.paths)).rejects.toThrow('reserved');
 });

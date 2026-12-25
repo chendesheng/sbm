@@ -171,17 +171,17 @@ export async function activatePreparedInstall(service: Service, directory: strin
     if (await exists(p.config)) await service.validate(binary);
     const old = await optionalRead(p.core);
     const before = await service.state();
-    const wasPaused = !!before.pid && await service.routingPaused();
+    const wasDirect = !!before.pid && await service.isDirectRouting();
     if (before.loaded) await service.stop();
     try {
       if (old) await atomicWrite(`${p.managedCore}.previous`, old, 0o755);
       await rename(binary, p.managedCore);
-      if (before.loaded) { await service.launch(); if (wasPaused) await service.pause(true); }
+      if (before.loaded) { await service.launch(); if (wasDirect) await service.useDirectRouting(true); }
     } catch (error) {
       try {
         await service.stop();
         await restoreFile(p.managedCore, old, 0o755);
-        if (before.loaded && old) { await service.launch(); if (wasPaused) await service.pause(true); }
+        if (before.loaded && old) { await service.launch(); if (wasDirect) await service.useDirectRouting(true); }
       } catch (rollback) {
         throw new Error(`${errorMessage(error)} Rollback failed: ${errorMessage(rollback)}`);
       }

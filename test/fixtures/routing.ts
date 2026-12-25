@@ -126,11 +126,11 @@ try {
   if (((await dnsQuery('sbm-unlisted.invalid'))[3] & 15) !== 5) throw new Error('Normal DNS should refuse the query');
   await checkHostRecord();
   await checkPrivateRecord();
-  await service.pause();
+  await service.setDirectRouting(true);
   await checkHostRecord();
   privateName = 'added-while-paused.devices.test';
   await checkPrivateRecord();
-  if (!await service.routingPaused()) throw new Error('Pause was not reflected in status');
+  if (!await service.isDirectRouting()) throw new Error('Pause was not reflected in status');
   for (const host of ['127.0.0.1', 'localhost', '100.96.0.1']) {
     const result = await request(host);
     if (result.code || result.stdout !== 'direct routing works') throw new Error(`Paused direct request failed: ${result.stderr} ${log}`);
@@ -139,7 +139,7 @@ try {
   if ((dns[3] & 15) !== 0 || dns.readUInt16BE(6) === 0) throw new Error('Paused DNS did not resolve localhost');
   // requireCore checks the managed path; this fixture uses the existing binary.
   await writeFile(paths.core, 'fixture presence marker');
-  await service.start();
+  await service.setDirectRouting(false);
   await checkHostRecord();
   await checkPrivateRecord();
   if ((await request('127.0.0.1')).code === 0) throw new Error('Resume did not restore routing');

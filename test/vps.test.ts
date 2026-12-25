@@ -1,3 +1,5 @@
+import { selectExit } from '../src/exit';
+import { Service } from '../src/service';
 import { afterEach, expect, test } from 'bun:test';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -190,4 +192,47 @@ test('HTTP controls send the exact selected endpoint origin with the page CSRF t
   }, origin);
   await client.select('japan');
   expect(requests).toEqual([origin + '/', origin + '/api/switch']);
+});
+
+test('Direct never contacts the VPS, and dmit, japan and la wait for the applied exit before restoring routing', async () => {
+  const panel = new FakePanel();
+  const events: string[] = [];
+  const service = new Service(new Paths('unused'), async () => { throw Error('unexpected host command'); });
+  service.state = async () => ({ loaded: true, pid: 1, state: 'running' });
+  service.setDirectRouting = async direct => { events.push(direct ? 'direct' : 'configured'); };
+  panel.status = async () => {
+    events.push('read ' + panel.exit.mode);
+    const status = panel.exit;
+    if (status.switch_in_progress) panel.exit = { ...status, mode: status.requested_mode, switch_in_progress: false };
+    return status;
+  };
+  for (const [choice, applied] of [['dmit', 'off'], ['japan', 'japan'], ['la', 'usa_la'], ['dmit', 'off']] as const) {
+    events.length = 0;
+    await selectExit(service, 'direct', false, panel);
+    expect(events).toEqual(['direct']);
+    await selectExit(service, choice, false, panel);
+    expect(events.slice(-2)).toEqual(['read ' + applied, 'configured']);
+    expect(panel.exit.mode).toBe(applied);
+  }
+  expect(panel.writes).toBe(3);
+  expect(panel.tunnel).toEqual(stopped);
+});
+
+test('an offline, rejected or unconfirmed VPS exit never takes traffic out of Direct', async () => {
+  const panel = new FakePanel();
+  const service = new Service(new Paths('unused'), async () => { throw Error('unexpected host command'); });
+  service.state = async () => ({ loaded: true, pid: 1, state: 'running' });
+  let localWrites = 0;
+  service.setDirectRouting = async () => { localWrites++; };
+  panel.readsFail = true;
+  await expect(selectExit(service, 'japan', false, panel)).rejects.toThrow('offline');
+  panel.readsFail = false; panel.writesFail = true;
+  await expect(selectExit(service, 'japan', false, panel)).rejects.toThrow('confirm');
+  expect(panel.writes).toBe(1);
+  panel.exit = { ...off, switch_in_progress: true, requested_mode: 'japan' };
+  await expect(selectExit(service, 'la', false, panel)).rejects.toThrow('progress');
+  panel.exit = { ...off };
+  panel.select = async () => { panel.exit.last_attempt = { state: 'failed' }; };
+  await expect(selectExit(service, 'la', false, panel)).rejects.toThrow('not confirmed');
+  expect(localWrites).toBe(0);
 });
