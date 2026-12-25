@@ -2,8 +2,10 @@ import { readFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { atomicWrite, optionalRead, type Paths } from './system';
+import { PANEL_HOST, PANEL_PORT, panelAddress } from './vps-panel';
 
 export const PAUSED_MODE = 'sbm-direct';
+// These tags are stored in existing sing-box configurations. Keep them stable.
 const DIRECT = 'sbm-pause-direct';
 const DNS = 'sbm-pause-dns';
 const INTERNAL_CIDR = '100.96.0.0/24';
@@ -12,13 +14,13 @@ const setupError = 'Routing pause is not configured. Use Pause once to authorize
 
 export async function readConfig(paths: Paths): Promise<Config> {
   try { return JSON.parse(await readFile(paths.config, 'utf8')); }
-  catch { throw new Error('Routing pause requires a readable JSON configuration.'); }
+  catch { throw new Error('Direct routing requires a readable JSON configuration.'); }
 }
 function controller(config: Config): { url: string; secret: string } {
   const api = config.experimental?.clash_api;
   // Never send the private API credential to a non-loopback host or redirect.
   if (!api || typeof api.external_controller !== 'string' || !/^(127\.0\.0\.1|\[::1\]):\d+$/.test(api.external_controller)) {
-    throw new Error('Routing pause requires a loopback Clash API controller (127.0.0.1 or ::1).');
+    throw new Error('Direct routing requires a loopback Clash API controller (127.0.0.1 or ::1).');
   }
   return { url: `http://${api.external_controller}`, secret: api.secret || '' };
 }
@@ -40,7 +42,7 @@ function intersectsInternal(cidr: unknown): boolean {
   const range = ipv4Range(cidr);
   return !!range && range[0] <= INTERNAL_RANGE[1] && range[1] >= INTERNAL_RANGE[0];
 }
-// Opt in only when this profile explicitly keeps a private resolver ahead of Pause.
+// Opt in only when this profile explicitly keeps a private resolver ahead of the direct override.
 function privatePolicies(config: Config): Config[] {
   const dns = config.dns?.rules || [];
   const offset = dns.findIndex((r: Config) => r.clash_mode === PAUSED_MODE);
@@ -54,8 +56,8 @@ function isTailHost(cidr: string): boolean {
   const range = ipv4Range(cidr);
   return !!range && range[0] === range[1] && range[0] >= 0x64400000 && range[1] <= 0x647fffff;
 }
-function pauseRouteRules(config: Config): Config[] {
-  // Keep configured routes for the private internal network active in Pause
+function directRouteRules(config: Config): Config[] {
+  // Keep configured routes for the private internal network active in direct mode
   // instead of sending that traffic through the direct override.
   const rules: Config[] = config.route?.rules || [];
   const policies = privatePolicies(config);
@@ -82,17 +84,31 @@ function pauseRouteRules(config: Config): Config[] {
     return [{ ...copy, clash_mode: PAUSED_MODE }];
   });
 }
-function routeRules(config: Config, preserveInternal = true) {
+// The control panel's numeric address is public, but its listener is only
+// reachable via the configured VPS outbound. Never exempt the whole server.
+function panelRoute(config: Config): Config | undefined {
+  const ip = panelAddress(config);
+  if (!ip) return;
+  const route = config.route?.rules?.find((rule: Config) =>
+    (rule.domain === PANEL_HOST || Array.isArray(rule.domain) && rule.domain.includes(PANEL_HOST))
+    && (!rule.action || rule.action === 'route') && typeof rule.outbound === 'string'
+    && Object.keys(rule).every(key => ['domain', 'domain_suffix', 'outbound', 'action'].includes(key)));
+  if (!route || !config.outbounds?.some((out: Config) => out.tag === route.outbound && !['direct', 'block', 'dns'].includes(out.type))) return;
+  return { clash_mode: PAUSED_MODE, network: 'tcp', ip_cidr: [`${ip}/32`], port: PANEL_PORT, action: 'route', outbound: route.outbound };
+}
+function routeRules(config: Config, layout: 'current' | 'without-panel' | 'original' = 'current') {
+  const panel = layout === 'current' ? panelRoute(config) : undefined;
   return [
     { clash_mode: PAUSED_MODE, port: 53, action: 'hijack-dns' },
-    ...(preserveInternal ? pauseRouteRules(config) : []),
+    ...(layout === 'original' ? [] : directRouteRules(config)),
+    ...(panel ? [panel] : []),
     { clash_mode: PAUSED_MODE, action: 'route', outbound: DIRECT },
   ];
 }
 function dnsRule() { return { clash_mode: PAUSED_MODE, action: 'route', server: DNS, disable_cache: true }; }
-function pauseDnsRules(config: Config): Config[] {
+function directDnsRules(config: Config): Config[] {
   // Local host records remain valid when routing changes. Sending these names
-  // upstream can create an OS/browser negative cache that outlives Pause.
+  // upstream can create an OS/browser negative cache that outlives direct mode.
   const hosts = (config.dns?.servers || []).filter((server: Config) => server.type === 'hosts' && server.tag);
   return [...hosts.map((server: Config) => ({
     clash_mode: PAUSED_MODE, preferred_by: server.tag, action: 'route', server: server.tag,
@@ -114,8 +130,8 @@ function matches(value: Config | undefined, expected: Config): boolean {
 }
 function dnsRulesOffset(config: Config, rules: Config[]): number {
   const existing: Config[] = config.dns?.rules || [];
-  // Explicit DNS policies may precede the managed Pause block, for example a
-  // private zone whose authoritative resolver must remain reachable in Pause.
+  // Explicit DNS policies may precede the managed direct routing block, for example a
+  // private zone whose authoritative resolver must remain reachable in direct mode.
   const offset = existing.findIndex(rule => rule.clash_mode === PAUSED_MODE);
   return offset >= 0 && rules.every((rule, index) => matches(existing[offset + index], rule)) ? offset : -1;
 }
@@ -129,18 +145,17 @@ function preparedWith(config: Config, route: Config[], dns: Config[]): boolean {
     && !!config.dns?.servers?.some((x: Config) => matches(x, { type: 'local', tag: DNS }));
 }
 export function isPrepared(config: Config): boolean {
-  return preparedWith(config, routeRules(config), pauseDnsRules(config));
+  return preparedWith(config, routeRules(config), directDnsRules(config));
 }
-function isLegacyPrepared(config: Config): boolean {
-  if (isPrepared(config)) return false;
-  return [routeRules(config), routeRules(config, false)].some(route =>
-    [pauseDnsRules(config), [dnsRule()]].some(dns => preparedWith(config, route, dns)));
+function legacyRouteBlock(config: Config): Config[] | undefined {
+  return [routeRules(config), routeRules(config, 'without-panel'), routeRules(config, 'original')].find(route =>
+    [directDnsRules(config), [dnsRule()]].some(dns => preparedWith(config, route, dns)));
 }
 export async function routingPauseReady(paths: Paths, allowLegacy = false): Promise<boolean> {
   let config: Config;
   try { config = JSON.parse(await readFile(paths.config, 'utf8')); }
   catch (error) { if (error instanceof SyntaxError) return false; throw error; }
-  if (!config || !(isPrepared(config) || allowLegacy && isLegacyPrepared(config))) return false;
+  if (!config || !(isPrepared(config) || allowLegacy && legacyRouteBlock(config))) return false;
   controller(config);
   return true;
 }
@@ -155,20 +170,21 @@ async function freePort(): Promise<number> {
 export async function prepareRoutingConfig(paths: Paths): Promise<string> {
   const config = await readConfig(paths);
   if (isPrepared(config)) { controller(config); return JSON.stringify(config, null, 2) + '\n'; }
-  if (isLegacyPrepared(config)) {
+  const previous = legacyRouteBlock(config);
+  if (previous) {
     controller(config);
     const route = routeRules(config);
     if (!routeRulesMatch(config, route)) {
-      config.route.rules = [...route, ...config.route.rules.slice(2)];
+      config.route.rules = [...route, ...config.route.rules.slice(previous.length)];
     }
-    if (dnsRulesOffset(config, pauseDnsRules(config)) < 0) {
+    if (dnsRulesOffset(config, directDnsRules(config)) < 0) {
       const offset = dnsRulesOffset(config, [dnsRule()]);
-      config.dns.rules = [...config.dns.rules.slice(0, offset), ...pauseDnsRules(config), ...config.dns.rules.slice(offset + 1)];
+      config.dns.rules = [...config.dns.rules.slice(0, offset), ...directDnsRules(config), ...config.dns.rules.slice(offset + 1)];
     }
     return JSON.stringify(config, null, 2) + '\n';
   }
   if (JSON.stringify(config).includes(`"clash_mode":"${PAUSED_MODE}"`) || config.outbounds?.some((x: Config) => x.tag === DIRECT)
-      || config.dns?.servers?.some((x: Config) => x.tag === DNS)) throw new Error('Configuration uses reserved sbm pause names. Remove the conflicting entries before setup.');
+      || config.dns?.servers?.some((x: Config) => x.tag === DNS)) throw new Error('Configuration uses reserved sbm routing names. Remove the conflicting entries before setup.');
   config.experimental ??= {};
   config.experimental.clash_api ??= {};
   const api = config.experimental.clash_api;
@@ -181,20 +197,21 @@ export async function prepareRoutingConfig(paths: Paths): Promise<string> {
   if (!config.dns.servers?.length) config.route.default_domain_resolver ??= DNS;
   // Preserve the implicit first-server default when adding our resolver.
   config.dns.servers = [...(config.dns.servers || []), { type: 'local', tag: DNS }];
-  config.dns.rules = [...pauseDnsRules(config), ...(config.dns.rules || [])];
+  config.dns.rules = [...directDnsRules(config), ...(config.dns.rules || [])];
   config.outbounds = [...(config.outbounds || []), { type: 'direct', tag: DIRECT, domain_resolver: DNS }];
   return JSON.stringify(config, null, 2) + '\n';
 }
 
 // The controller reports both the original tailnet addresses and rewritten
 // private destinations. Never reset a private session when switching modes.
-function internetConnection(row: Config): boolean {
+function internetConnection(row: Config, panelIP?: string): boolean {
   const m = row.metadata || {};
   const host = (m.host || '').toLowerCase().replace(/\.$/, '');
   if (host && (!host.includes('.') || host.endsWith('.internal') || host.endsWith('.ts.net'))) return false;
   if (row.rule?.includes('internal-lan-domains') ||
       row.chains?.some((c: string) => ['private-mesh', 'mesh-tailscale', 'office-route', 'office-lan'].includes(c))) return false;
   const ip = (m.destinationIP || '').toLowerCase().replace(/^::ffff:/, '');
+  if (panelIP && (ip || host) === panelIP && Number(m.destinationPort) === PANEL_PORT && m.network === 'tcp') return false;
   if (!ip) return !!host;
   if (ip.includes(':')) return /^[23][0-9a-f]{3}:/.test(ip);
   return !!ipv4Range(ip) && !isTailHost(ip)
@@ -206,7 +223,7 @@ export class RoutingMode {
   async pendingResume() { return !!await optionalRead(join(this.paths.base, 'routing-resume.json')); }
   private async request(path: string, method = 'GET', body?: string): Promise<Response> {
     const config = await readConfig(this.paths);
-    if (!isPrepared(config) && !isLegacyPrepared(config)) throw new Error(setupError);
+    if (!isPrepared(config) && !legacyRouteBlock(config)) throw new Error(setupError);
     return this.send(controller(config), path, method, body);
   }
   private async send(api: { url: string; secret: string }, path: string, method: string, body?: string): Promise<Response> {
@@ -230,12 +247,12 @@ export class RoutingMode {
     if (!await routingPauseReady(this.paths, true)) return false;
     return await this.mode() === PAUSED_MODE;
   }
-  async change(paused: boolean, preserveResume = false): Promise<void> {
+  async change(direct: boolean, preserveResume = false): Promise<void> {
     const before = await this.mode();
     const statePath = join(this.paths.base, 'routing-resume.json');
     let next = PAUSED_MODE;
-    if (paused) {
-      // Save before changing the mode; repeated Pause must not erase the resume mode.
+    if (direct) {
+      // Save before changing the mode; repeated Direct selections must preserve the original mode.
       if (before !== PAUSED_MODE && !(preserveResume && await optionalRead(statePath))) await atomicWrite(statePath, JSON.stringify({ mode: before }) + '\n');
     } else {
       const saved = await optionalRead(statePath);
@@ -246,20 +263,21 @@ export class RoutingMode {
     }
     await this.request('/configs', 'PATCH', JSON.stringify({ mode: next }));
     if (await this.mode() !== next) throw new Error('sing-box did not apply the requested routing mode.');
-    // Keep private sessions open in profiles with always-on MagicDNS.
+    // Preserve private sessions and any panel request in flight.
     try {
       const active = await readConfig(this.paths);
-      if (usesMagicDNS(active)) {
+      const panelIP = panelRoute(active) ? panelAddress(active) : undefined;
+      if (usesMagicDNS(active) || panelIP) {
         const api = controller(active);
         const data = await (await this.send(api, '/connections', 'GET')).json() as { connections?: Config[] };
         for (const row of data.connections || []) {
-          if (!internetConnection(row)) continue;
+          if (!internetConnection(row, panelIP)) continue;
           if (typeof row.id !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(row.id)) throw new Error('Invalid connection ID');
           await this.send(api, '/connections/' + row.id, 'DELETE');
         }
       } else await this.request('/connections', 'DELETE');
     }
     catch { throw new Error('Routing mode changed, but existing connections could not be closed. Retry the same action to close them.'); }
-    if (!paused) await rm(statePath, { force: true });
+    if (!direct) await rm(statePath, { force: true });
   }
 }

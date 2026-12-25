@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
-import { isIP } from 'node:net';
 import { optionalRead, type Paths } from '../system';
+import { PANEL_HOST, PANEL_PORT, panelAddress, type PanelConfig } from '../vps-panel';
 
 export type VpsRequest = (url: string, options: RequestInit) => Promise<Response>;
 
@@ -17,18 +17,14 @@ export type VpsModel = {
 // The panel's existing numeric HTTP endpoint is forwarded through Xray to its
 // loopback listener. Use the managed hosts mapping to avoid system DNS failures.
 export async function vpsOrigin(paths: Paths): Promise<string> {
-  let config: { dns?: { servers?: { type?: string; predefined?: Record<string, unknown> }[] } };
+  const fallback = `http://${PANEL_HOST}`;
+  let config: PanelConfig;
   const saved = await optionalRead(paths.config);
-  if (!saved) return 'http://vps.internal';
+  if (!saved) return fallback;
   try { config = JSON.parse(saved.toString()); }
-  catch (error) { if (error instanceof SyntaxError) return 'http://vps.internal'; throw error; }
-  for (const server of config.dns?.servers || []) {
-    if (server.type !== 'hosts') continue;
-    const addresses = server.predefined?.['vps.internal'];
-    const ip = Array.isArray(addresses) ? addresses.find((value: unknown) => typeof value === 'string' && isIP(value) === 4) : undefined;
-    if (ip) return `http://${ip}:8787`;
-  }
-  return 'http://vps.internal';
+  catch (error) { if (error instanceof SyntaxError) return fallback; throw error; }
+  const ip = panelAddress(config);
+  return ip ? `http://${ip}:${PANEL_PORT}` : fallback;
 }
 
 // Use the same fetch API as release downloads; never redirect or replay writes.

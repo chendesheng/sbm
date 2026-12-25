@@ -219,6 +219,52 @@ test('old routing pause setup remains readable, resumable, and upgrades with int
   expect(await routingPauseReady(f.paths)).toBe(true);
 });
 
+test('Direct keeps the configured numeric VPS panel on its private outbound and upgrades an existing private block once', async () => {
+  const f = await fixture();
+  const config = JSON.parse(f.prepared);
+  config.outbounds.push({ type: 'selector', tag: 'panel-route', outbounds: ['remote'] });
+  config.dns.servers.push({ type: 'hosts', tag: 'static', predefined: { 'vps.internal': ['192.0.2.42'] } });
+  config.dns.rules.unshift({ clash_mode: PAUSED_MODE, preferred_by: 'static', action: 'route', server: 'static' });
+  const internal = { ip_cidr: ['100.96.0.0/24'], action: 'route', outbound: 'private-mesh' };
+  config.route.rules.push(internal, { domain: ['vps.internal', 'vpn.internal'], domain_suffix: ['example.com'], outbound: 'panel-route' });
+  config.route.rules.splice(1, 0, { ...internal, clash_mode: PAUSED_MODE });
+  await writeFile(f.paths.config, JSON.stringify(config));
+  expect(await routingPauseReady(f.paths)).toBe(false);
+  expect(await routingPauseReady(f.paths, true)).toBe(true);
+  await f.routing.change(true);
+  expect(await f.routing.paused()).toBe(true);
+  const updated = JSON.parse(await prepareRoutingConfig(f.paths));
+  const exception = { clash_mode: PAUSED_MODE, network: 'tcp', ip_cidr: ['192.0.2.42/32'], port: 8787, action: 'route', outbound: 'panel-route' };
+  config.route.rules.splice(2, 0, exception);
+  expect(updated).toEqual(config);
+  await writeFile(f.paths.config, JSON.stringify(updated));
+  expect(await routingPauseReady(f.paths)).toBe(true);
+  expect(JSON.parse(await prepareRoutingConfig(f.paths))).toEqual(updated);
+
+  const guard = new RoutingMode(f.paths, (async (url: string, init: RequestInit) => {
+    if (url.endsWith('/connections') && init.method === 'GET') return Response.json({ connections: [
+      { id: 'panel', metadata: { network: 'tcp', destinationIP: '192.0.2.42', destinationPort: '8787' } },
+      { id: 'other-port', metadata: { network: 'tcp', destinationIP: '192.0.2.42', destinationPort: '443' } },
+      { id: 'other-ip', metadata: { network: 'tcp', destinationIP: '192.0.2.43', destinationPort: '8787' } },
+    ] });
+    return fetch(url, init);
+  }) as typeof fetch);
+  await guard.change(false);
+  expect(f.requests.filter(r => r.startsWith('DELETE /connections/'))).toEqual([
+    'DELETE /connections/other-port', 'DELETE /connections/other-ip']);
+});
+
+test('a hosts entry alone or a restricted domain route cannot create a general panel exception', async () => {
+  const f = await fixture();
+  const config = JSON.parse(JSON.stringify(f.original));
+  config.dns.servers.push({ type: 'hosts', tag: 'static', predefined: { 'vps.internal': ['192.0.2.42'] } });
+  config.outbounds.push({ type: 'vless', tag: 'remote' });
+  config.route.rules.unshift({ domain: ['vps.internal'], port: 443, outbound: 'remote' });
+  await writeFile(f.paths.config, JSON.stringify(config));
+  const updated = JSON.parse(await prepareRoutingConfig(f.paths));
+  expect(updated.route.rules.some((rule: any) => rule.port === 8787)).toBe(false);
+});
+
 test('explicit DNS policies before the Pause block survive setup and mode switches', async () => {
   const f = await fixture();
   const config = JSON.parse(f.prepared);
