@@ -154,19 +154,19 @@ test('opening the menu during an operation checks without replacing its progress
   expect(f.controller.model.upgradeLabel).toBe('Upgrading (42%)');
   expect(f.controller.model.busy).toBe(true);
 });
-test('the installed version, service state, and stale Start/Pause actions need no authorization', async () => {
+test('the installed version, service state, and stale Start/Stop actions need no authorization', async () => {
   const f = await fixture(true); await f.controller.refresh();
   expect(f.controller.model.status).toBe('running'); expect(f.controller.model.version).toBe('1.0.0');
   await f.controller.changeState('start');
   f.active = false;
-  await f.controller.changeState('pause');
-  expect(f.authorized).toEqual([]); expect(f.controller.model.status).toBe('paused');
+  await f.controller.changeState('stop');
+  expect(f.authorized).toEqual([]); expect(f.controller.model.status).toBe('stopped');
 });
-test('a paused upgrade streams progress and replaces the core without authorization or starting it', async () => {
+test('a stopped core upgrade streams progress and replaces the core without authorization or starting it', async () => {
   const f = await fixture(); await f.controller.upgrade();
   expect(f.authorized).toEqual([]); expect(f.downloads).toBe(1);
   expect(await readFile(f.paths.core, 'utf8')).toBe('1.1.0');
-  expect(f.controller.model.status).toBe('paused'); expect(f.controller.model.version).toBe('1.1.0');
+  expect(f.controller.model.status).toBe('stopped'); expect(f.controller.model.version).toBe('1.1.0');
   expect(f.states.some(state => state.busy && state.upgradeLabel === 'Upgrading (100%)')).toBe(true);
 });
 test('running upgrades authorize after download and candidate validation; cancellation preserves the core', async () => {
@@ -184,9 +184,9 @@ test('up-to-date installs do not download or authorize', async () => {
   const f = await fixture(true, '1.0.0'); await f.controller.upgrade();
   expect(f.downloads).toBe(0); expect(f.authorized).toEqual([]); expect(f.alerts).toEqual(['sing-box is already up to date.']);
 });
-test('Start validates before authorization, and cancellation leaves a paused service paused', async () => {
+test('Start validates before authorization, and cancellation leaves a stopped service stopped', async () => {
   const f = await fixture(); await f.controller.changeState('start');
-  expect(f.authorized).toEqual(['start']); expect(f.controller.model.status).toBe('paused'); expect(f.alerts).toEqual([]);
+  expect(f.authorized).toEqual(['start']); expect(f.controller.model.status).toBe('stopped'); expect(f.alerts).toEqual([]);
 });
 test('version checks never downgrade a newer installed core', () => {
   expect(newerVersion('1.14.4', '1.15.0')).toBe(false);
@@ -202,60 +202,86 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-test('service switch responds immediately and serializes rapid changes while the service is slow', async () => {
-  const f = await fixture(true); await f.controller.refresh();
-  const entered = deferred<void>(), finish = deferred<void>();
-  const calls: string[] = [];
-  f.controller.service.directRoutingReady = async () => true;
-  // Keep the service loaded while routing is paused, as in the real fast path.
-  let paused = false;
-  f.controller.service.state = async () => ({ loaded: true, pid: 101, state: 'running' });
-  f.controller.service.isDirectRouting = async () => paused;
-  f.controller.service.useDirectRouting = async () => { calls.push('pause'); entered.resolve(); await finish.promise; paused = true; };
-  f.controller.service.setDirectRouting = async () => { calls.push('start'); paused = false; };
-  const changing = f.controller.changeState('pause');
-  expect(f.controller.model.switchOn).toBe(false);
-  expect(f.controller.model.busy).toBe(false);
-  expect(f.controller.model.canStart).toBe(true);
-  await entered.promise;
-  await f.controller.changeState('start');
-  await f.controller.changeState('pause');
-  await f.controller.changeState('start');
-  await f.controller.refresh(); await f.controller.upgrade();
-  expect(f.controller.model.switchOn).toBe(true);
-  expect(calls).toEqual(['pause']); expect(f.downloads).toBe(0);
-  finish.resolve(); await changing;
-  expect(calls).toEqual(['pause', 'start']);
-  expect(f.controller.model.status).toBe('running');
-  expect(f.controller.model.switchOn).toBe(true);
-  expect(f.controller.model.switchRevision).toBe(4);
+test('stopping always requests authorization, even with Direct selected', async () => {
+  const f = await fixture(true);
+  f.controller.service.isDirectRouting = async () => true;
+  await f.controller.refresh();
+  expect(f.controller.model).toMatchObject({ status: 'running', switchOn: true, direct: true, canExit: true });
+  await f.controller.changeState('stop');
+  expect(f.authorized).toEqual(['stop']);
+  expect(f.controller.model).toMatchObject({ status: 'running', switchOn: true, direct: true, canExit: true });
+  expect(f.alerts).toEqual([]);
 });
 
-test('a status read started before a click cannot move the switch back', async () => {
+test('an unavailable routing controller leaves the running service switch usable', async () => {
+  const f = await fixture(true);
+  f.controller.service.isDirectRouting = async () => { throw Error('offline'); };
+  await f.controller.refresh();
+  expect(f.controller.model).toMatchObject({ status: 'running', switchOn: true, canStart: true, canExit: false });
+  await f.controller.changeState('stop');
+  expect(f.authorized).toEqual(['stop']);
+});
+
+test('only unprepared Direct asks for setup, and a stale exit selection never starts a stopped core', async () => {
+  const f = await fixture(true);
+  await f.controller.refresh();
+  await f.controller.chooseExit('direct');
+  expect(f.authorized).toEqual(['direct']);
+  expect(f.controller.model.direct).toBe(false);
+  f.active = false;
+  await f.controller.chooseExit('dmit');
+  await f.controller.chooseExit('direct');
+  expect(f.controller.model).toMatchObject({ status: 'stopped', switchOn: false, direct: false, canExit: false });
+  expect(f.authorized).toEqual(['direct']);
+});
+
+test('a stale status read and overlapping actions cannot interrupt an exit selection', async () => {
   const f = await fixture(true); await f.controller.refresh();
   const stale = deferred<{ loaded: boolean; pid: number; state: string }>();
   const entered = deferred<void>(), finish = deferred<void>();
-  let reads = 0, paused = false;
+  let reads = 0, direct = false;
   f.controller.service.state = () => ++reads === 1 ? stale.promise : Promise.resolve({ loaded: true, pid: 101, state: 'running' });
-  f.controller.service.isDirectRouting = async () => paused;
+  f.controller.service.isDirectRouting = async () => direct;
   f.controller.service.directRoutingReady = async () => true;
-  f.controller.service.useDirectRouting = async () => { entered.resolve(); await finish.promise; paused = true; };
+  f.controller.service.setDirectRouting = async enabled => { entered.resolve(); await finish.promise; direct = enabled; };
   const reading = f.controller.refresh();
-  const changing = f.controller.changeState('pause'); await entered.promise;
+  const changing = f.controller.chooseExit('direct'); await entered.promise;
   stale.resolve({ loaded: true, pid: 101, state: 'running' }); await reading;
-  expect(f.controller.model.switchOn).toBe(false);
+  expect(f.controller.model).toMatchObject({ selecting: 'direct', canStart: false, switchOn: true });
+  await f.controller.chooseExit('japan');
+  await f.controller.changeState('stop');
+  await f.controller.upgrade();
+  expect(f.authorized).toEqual([]); expect(f.downloads).toBe(0);
   finish.resolve(); await changing;
-  expect(f.controller.model.switchOn).toBe(false);
-  expect(f.controller.model.status).toBe('paused');
+  expect(f.controller.model).toMatchObject({ status: 'running', switchOn: true, direct: true, canStart: true });
+  expect(f.controller.model.selecting).toBeUndefined();
 });
 
-test('a failed switch restores observed service state and remains usable', async () => {
+test('a failed Direct selection restores observed routing and remains usable', async () => {
   const f = await fixture(true); await f.controller.refresh();
   f.controller.service.directRoutingReady = async () => true;
-  f.controller.service.useDirectRouting = async () => { throw new Error('Pause failed'); };
-  await f.controller.changeState('pause');
-  expect(f.controller.model.switchOn).toBe(true);
-  expect(f.controller.model.canStart).toBe(true);
-  expect(f.controller.model.busy).toBe(false);
-  expect(f.alerts).toEqual(['Pause failed']);
+  f.controller.service.setDirectRouting = async () => { throw new Error('Switch failed'); };
+  await f.controller.chooseExit('direct');
+  expect(f.controller.model).toMatchObject({ switchOn: true, direct: false, canExit: true, canStart: true, busy: false });
+  expect(f.alerts).toEqual(['Switch failed']);
+});
+
+test('rapid header changes keep the latest choice and serialize administrator requests', async () => {
+  const f = await fixture(true);
+  const entered = deferred<void>(), finish = deferred<void>();
+  const actions: string[] = [];
+  const app = new AppController(f.controller.service, f.controller.owner, async action => {
+    actions.push(action);
+    if (action === 'stop') { entered.resolve(); await finish.promise; f.active = false; }
+    else f.active = true;
+    return 0;
+  }, () => {}, message => { throw new Error(message); });
+  await app.refresh();
+  const stop = app.changeState('stop'); await entered.promise;
+  expect(app.model).toMatchObject({ switchOn: false, canExit: false });
+  await app.changeState('start'); await app.changeState('stop'); await app.changeState('start');
+  expect(actions).toEqual(['stop']); expect(app.model.switchOn).toBe(true);
+  finish.resolve(); await stop;
+  expect(actions).toEqual(['stop', 'start']);
+  expect(app.model).toMatchObject({ status: 'running', switchOn: true, canExit: true, switchRevision: 4 });
 });

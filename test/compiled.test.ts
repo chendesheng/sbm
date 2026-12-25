@@ -44,6 +44,6 @@ test.skipIf(process.platform !== 'darwin')('menu bar app builds and calls its C 
 }, 300_000);
 
 const routingCore = process.env.SBM_TEST_CORE || resolve(homedir(), 'Library/Application Support/sbm/bin/sing-box');
-test.skipIf(!existsSync(routingCore))('compiled routing pause changes real TCP and UDP DNS without restarting sing-box', async () => {
+test.skipIf(!existsSync(routingCore))('compiled exit selection changes real TCP and UDP DNS without restarting sing-box', async () => {
   expect(await compiledFixture('routing')).toContain('PASS: real sing-box routing and DNS switch direct and back');
 }, 300_000);

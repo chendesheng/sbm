@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Paths, run } from '../../src/system';
 import { Service } from '../../src/service';
+import { AppController } from '../../src/app/controller';
 import { install } from '../../src/install';
 import { backupConfig, restoreConfig } from '../../src/backup';
 import { migrateStorage } from '../../src/storage';
@@ -49,12 +50,28 @@ try {
   if (!(await service.state()).pid || !JSON.parse(await readFile(rulePath, 'utf8')).rules.length) throw new Error('Running restore failed.');
   const restored = await run(['/usr/bin/curl', '--fail', '--silent', '--show-error', '--max-time', '5', '--noproxy', '', '--socks5-hostname', `127.0.0.1:${port}`, `http://127.0.0.1:${address.port}`]);
   if (restored.code !== 0 || restored.stdout !== 'sbm smoke ok') throw new Error(`Restored proxy failed: ${restored.stderr}`);
-  await service.stop();
+  // Exercise the header switch against the disposable job. Only replace the
+  // macOS password dialog, which this user launchd domain does not require.
+  const actions: string[] = [];
+  const app = new AppController(service, { uid, gid: process.getgid?.() ?? 0 }, async action => {
+    actions.push(action);
+    if (action === 'stop') await service.stop();
+    else if (action === 'start') await service.start();
+    else throw new Error(`Unexpected action: ${action}`);
+    return 0;
+  }, () => {}, message => { throw new Error(message); });
+  await app.refresh();
+  const beforeStop = (await service.state()).pid;
+  await app.changeState('stop');
+  if ((await service.state()).loaded || app.model.switchOn || app.model.canExit) throw new Error('Header switch did not stop the service.');
   console.log(await restoreConfig(service, backup));
-  if ((await service.state()).loaded) throw new Error('Paused restore unexpectedly started the job.');
-  await service.start();
+  if ((await service.state()).loaded) throw new Error('Stopped restore unexpectedly started the job.');
+  await app.changeState('start');
+  const afterStart = (await service.state()).pid;
+  if (!afterStart || beforeStop === afterStart || !app.model.switchOn || !app.model.canExit || actions.join(',') !== 'stop,start')
+    throw new Error('Header switch did not launch a new process.');
   await service.enable(); await service.stop(); await service.stop();
-  if ((await service.state()).loaded) throw new Error('Pause did not unload the job.');
+  if ((await service.state()).loaded) throw new Error('Stop did not unload the job.');
   console.log(await service.start()); await service.disable();
   console.log(await install(service));
   const installedVersion = await service.version();
@@ -64,7 +81,7 @@ try {
   if (!(await userService.state()).pid || await userService.version() !== installedVersion) throw new Error('User-path migration did not restore the live service.');
   const migrated = await run(['/usr/bin/curl', '--fail', '--silent', '--show-error', '--max-time', '5', '--noproxy', '', '--socks5-hostname', `127.0.0.1:${port}`, `http://127.0.0.1:${address.port}`]);
   if (migrated.code !== 0 || migrated.stdout !== 'sbm smoke ok') throw new Error(`Migrated proxy failed: ${migrated.stderr}`);
-  console.log(`PASS: official core, real launchd, running/paused backup restore, repeated start/pause, loopback SOCKS traffic, boot-file enable/disable, idempotent install. Logs: ${paths.stderr}`);
+  console.log(`PASS: official core, real launchd, running/stopped backup restore, repeated start/stop, loopback SOCKS traffic, boot-file enable/disable, idempotent install. Logs: ${paths.stderr}`);
   console.log('PASS: live user-path migration preserves actual SOCKS traffic.');
 } finally {
   try { await service.stop(); }

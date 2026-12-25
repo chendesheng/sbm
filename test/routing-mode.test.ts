@@ -1,3 +1,4 @@
+import { VpsClient } from '../src/app/vps';
 import { afterEach, expect, test } from 'bun:test';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -5,6 +6,7 @@ import { join } from 'node:path';
 import { Paths } from '../src/system';
 import { DIRECT_MODE, RoutingMode, prepareRoutingConfig, directRoutingReady } from '../src/routing-mode';
 import { Service } from '../src/service';
+import { statusText } from '../src/status';
 import { AppController } from '../src/app/controller';
 
 const folders: string[] = [];
@@ -84,7 +86,7 @@ test('refuses remote controllers before sending credentials', async () => {
   await writeFile(f.paths.config, JSON.stringify(config));
   await expect(f.routing.mode()).rejects.toThrow('loopback'); expect(f.requests).toEqual([]);
 });
-test('menu Pause/Start uses the API without authorization or launchctl mutations and displays paused with a live PID', async () => {
+test('menu exit choices use the API without authorization or launchctl mutations and keep a live PID', async () => {
   const f = await fixture(); await writeFile(f.paths.core, 'core');
   const calls: string[][] = [], alerts: string[] = [], authorized: string[] = [];
   const service = new Service(f.paths, async args => {
@@ -93,8 +95,22 @@ test('menu Pause/Start uses the API without authorization or launchctl mutations
   });
   const app = new AppController(service, { uid: process.getuid!(), gid: process.getgid!() }, async action => { authorized.push(action); return 0; }, () => {}, message => alerts.push(message));
   await app.refresh(); expect(app.model.status).toBe('running');
-  await app.changeState('pause'); expect(app.model.status).toBe('paused'); expect(app.model.loaded).toBe(true);
-  await app.changeState('start'); expect(app.model.status).toBe('running'); expect(f.mode).toBe('Global');
+  let panelReads = 0;
+  const client = new VpsClient(async (_url, options) => {
+    expect(options.method).toBe('GET'); panelReads++;
+    return Response.json({ mode: 'off', requested_mode: 'off', switch_in_progress: false });
+  });
+  await app.chooseExit('direct', client);
+  expect(panelReads).toBe(0);
+  expect(app.model).toMatchObject({ status: 'running', switchOn: true, direct: true, canExit: true });
+  expect(await statusText(service)).toContain('State: running (PID 101)\nExit: Direct');
+  await app.changeState('start');
+  expect(await service.start()).toContain('already running');
+  expect(f.mode).toBe(DIRECT_MODE);
+  await app.chooseExit('dmit', client); expect(panelReads).toBe(1);
+  expect(app.model).toMatchObject({ status: 'running', switchOn: true, direct: false, canExit: true });
+  expect(await statusText(service)).toContain('State: running (PID 101)\nExit: configured routing');
+  expect(f.mode).toBe('Global');
   expect(authorized).toEqual([]); expect(alerts).toEqual([]);
   expect(calls.filter(x => x[0] === '/bin/launchctl').every(x => x[1] === 'print')).toBe(true);
 });

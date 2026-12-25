@@ -44,7 +44,7 @@ if (process.argv.includes('--live')) {
     const control = new VpsController(client, () => {}, message => { throw Error(message); });
     await control.refresh(); assert.equal(control.model.mode, 'off');
     for (const next of ['japan', 'usa_la', 'off'] as ExitMode[]) {
-      await control.select(next);
+      await client.select(next); await control.refreshExit();
       assert.equal(control.model.exitAvailable, false); assert.notEqual(control.model.mode, next);
       mode = requested; pending = false;
       await control.refresh(); assert.equal(control.model.mode, next);

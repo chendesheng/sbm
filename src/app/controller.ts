@@ -1,3 +1,5 @@
+import { selectExit, type Exit } from '../exit';
+import type { VpsClient } from './vps';
 import { externalUpgradeError, findExternalCore } from '../external-core';
 import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -8,9 +10,13 @@ import { activatePreparedAsUser, fetchRelease, releaseEndpoint, selectAsset, wit
 import { download, type Downloader } from '../download';
 import { defaultCacheRoot } from '../cache';
 
-export type AppStatus = 'running' | 'paused' | 'waiting' | 'unknown';
-export type AppModel = { status: AppStatus; version: string; busy: boolean; loaded: boolean; canStart: boolean; canUpgrade: boolean; upgradeLabel: string; switchOn: boolean; switchRevision: number };
-export type AppAction = 'start' | 'pause' | 'upgrade';
+export type AppStatus = 'running' | 'stopped' | 'waiting' | 'unknown';
+export type AppModel = {
+  status: AppStatus; version: string; busy: boolean; canUpgrade: boolean; upgradeLabel: string;
+  switchOn: boolean; canStart: boolean; direct: boolean; canExit: boolean; selecting?: Exit; switchRevision: number;
+};
+type SwitchAction = 'start' | 'stop';
+export type AppAction = 'start' | 'stop' | 'direct' | 'upgrade';
 export type Authorize = (action: AppAction, preparedDirectory: string) => Promise<number>;
 export class AuthorizationCancelled extends Error {}
 
@@ -23,7 +29,10 @@ export function newerVersion(candidate: string, installed: string): boolean {
 }
 
 export class AppController {
-  readonly model: AppModel = { status: 'unknown', version: 'Checking…', busy: false, loaded: false, canStart: false, canUpgrade: false, upgradeLabel: '', switchOn: false, switchRevision: 0 };
+  readonly model: AppModel = {
+    status: 'unknown', version: 'Checking…', busy: false, canUpgrade: false, upgradeLabel: '',
+    switchOn: false, canStart: false, direct: false, canExit: false, switchRevision: 0,
+  };
   readonly abort = new AbortController();
   private stamp = -1;
   private refreshSequence = 0;
@@ -66,23 +75,27 @@ export class AppController {
     const current = () => sequence === this.refreshSequence && revision === this.model.switchRevision;
     try {
       const state = await this.service.state();
-      const status = state.pid ? await this.service.isDirectRouting() ? 'paused' : 'running' : state.loaded ? 'waiting' : 'paused';
+      const status = state.pid ? 'running' : state.loaded ? 'waiting' : 'stopped';
+      // A controller error must not prevent stopping a running service.
+      const direct = state.pid ? await this.service.isDirectRouting().catch(() => undefined) : undefined;
       const installed = await exists(this.service.paths.core);
       const stamp = installed ? (await stat(this.service.paths.core)).mtimeMs : -1;
       const version = installed ? stamp !== this.stamp ? await this.service.version() : this.model.version : 'Not installed';
       const canStart = state.loaded || installed && await exists(this.service.paths.config);
       if (!current()) return;
-      this.model.loaded = state.loaded; this.model.status = status;
-      this.model.switchOn = state.loaded && status !== 'paused';
-      this.confirmedSwitchOn = this.model.switchOn;
+      this.model.status = status;
+      this.confirmedSwitchOn = this.model.switchOn = state.loaded;
+      this.model.direct = direct === true;
       this.model.version = version; this.stamp = stamp;
       const uid = process.getuid?.() ?? 0;
       this.canManage = uid === 0 || uid === this.owner.uid;
       this.model.canStart = canStart && this.canManage;
+      this.model.canExit = direct !== undefined && this.canManage;
     } catch {
       if (!current()) return;
       this.model.status = 'unknown'; this.model.canStart = false; this.canManage = false;
       this.model.switchOn = this.confirmedSwitchOn;
+      this.model.canExit = false;
     } finally { this.publish(); }
   }
 
@@ -117,18 +130,18 @@ export class AppController {
     return release;
   }
 
-  async changeState(action: 'start' | 'pause'): Promise<void> {
+  async changeState(action: SwitchAction): Promise<void> {
     ++this.model.switchRevision;
-    // Acknowledge every native click; old renders cannot undo a newer choice.
-    if (this.model.busy) { this.publish(); return; }
+    if (this.model.busy || this.model.selecting) { this.publish(); return; }
     this.model.switchOn = action === 'start';
+    this.model.canExit = false;
     if (this.switching) { this.publish(); return; }
     this.switching = true; this.publish();
     try {
       for (;;) {
         const revision = this.model.switchRevision;
-        const desired = this.model.switchOn;
-        try { await this.applyState(desired ? 'start' : 'pause'); }
+        const desired = this.model.switchOn ? 'start' : 'stop';
+        try { await this.applyState(desired); }
         catch (error) {
           if (revision === this.model.switchRevision && !(error instanceof AuthorizationCancelled)) this.alert(errorMessage(error), true);
         }
@@ -139,19 +152,29 @@ export class AppController {
     } finally { this.switching = false; this.publish(); }
   }
 
-  private async applyState(action: 'start' | 'pause'): Promise<void> {
+  private async applyState(action: SwitchAction): Promise<void> {
     requireOwner(this.owner);
     const state = await this.service.state();
-    if (action === 'pause' && !state.loaded) return;
-    if (action === 'start' && state.pid || action === 'pause' && await this.service.directRoutingReady()) {
-      await withDataLock(this.service.paths, this.owner, async () => {
-        if (action === 'start') await this.service.setDirectRouting(false);
-        else await this.service.useDirectRouting();
-      });
-      return;
-    }
+    if (action === 'start' ? state.pid : !state.loaded) return;
     if (action === 'start') { await this.service.requireCore(); await this.service.validate(); }
     await this.authorize(action, '');
+  }
+
+  async chooseExit(exit: Exit, panel?: VpsClient): Promise<void> {
+    if (this.model.busy || this.switching || !this.model.canExit) return;
+    ++this.refreshSequence;
+    this.switching = true; this.model.selecting = exit; this.model.canStart = false; this.publish();
+    try {
+      requireOwner(this.owner);
+      if (!(await this.service.state()).pid) return;
+      if (exit === 'direct' && !await this.service.directRoutingReady()) await this.authorize('direct', '');
+      else await withDataLock(this.service.paths, this.owner, () => selectExit(this.service, exit, false, panel));
+    } catch (error) {
+      if (!(error instanceof AuthorizationCancelled)) this.alert(errorMessage(error), true);
+    } finally {
+      await this.refresh(true);
+      this.model.selecting = undefined; this.switching = false; this.publish();
+    }
   }
 
   async upgrade(): Promise<void> {

@@ -1,3 +1,4 @@
+import { VpsClient } from '../../src/app/vps';
 // Real core + isolated loopback listeners. Never touches the installed service/config.
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
@@ -9,6 +10,7 @@ import { homedir, tmpdir } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Paths, run } from '../../src/system';
 import { Service } from '../../src/service';
+import { AppController } from '../../src/app/controller';
 import { RoutingMode, prepareRoutingConfig } from '../../src/routing-mode';
 
 async function port() {
@@ -27,7 +29,7 @@ await new Promise<void>(resolve => target.listen(0, '127.0.0.1', resolve));
 const address = target.address();
 if (!address || typeof address === 'string') throw new Error('No HTTP address');
 const proxyPort = await port(), dnsPort = await port();
-// The authoritative server owns the names. Change its answer while paused to
+// The authoritative server owns the names. Change its answer in direct mode to
 // prove the client forwards queries rather than keeping a local host inventory.
 let privateName = 'first.devices.test', privateQueries = 0;
 const authoritative = createDatagram('udp4');
@@ -83,6 +85,9 @@ const service = new Service(paths, async args => {
   if (args[1] === 'check') return run([core, ...args.slice(1)]);
   throw new Error(`Unexpected lifecycle command: ${args[0]} ${args[1]}`);
 });
+const app = new AppController(service, { uid: process.getuid?.() ?? 0, gid: process.getgid?.() ?? 0 },
+  async action => { throw new Error(`Unexpected authorization for ${action}`); },
+  () => {}, message => { throw new Error(message); });
 async function request(host: string) {
   return run(['/usr/bin/curl', '--silent', '--show-error', '--max-time', '3', '--noproxy', '', '--socks5-hostname', `127.0.0.1:${proxyPort}`, `http://${host}:${address && typeof address !== 'string' ? address.port : 0}`]);
 }
@@ -126,26 +131,29 @@ try {
   if (((await dnsQuery('sbm-unlisted.invalid'))[3] & 15) !== 5) throw new Error('Normal DNS should refuse the query');
   await checkHostRecord();
   await checkPrivateRecord();
-  await service.setDirectRouting(true);
+  await app.refresh();
+  if (!app.model.switchOn || app.model.direct || !app.model.canExit) throw new Error('Initial switch state is incorrect');
+  await app.chooseExit('direct');
   await checkHostRecord();
-  privateName = 'added-while-paused.devices.test';
+  privateName = 'added-while-direct.devices.test';
   await checkPrivateRecord();
-  if (!await service.isDirectRouting()) throw new Error('Pause was not reflected in status');
+  if (!await service.isDirectRouting() || !app.model.direct || !app.model.switchOn || app.model.status !== 'running')
+    throw new Error('Direct mode was not reflected in status');
   for (const host of ['127.0.0.1', 'localhost', '100.96.0.1']) {
     const result = await request(host);
-    if (result.code || result.stdout !== 'direct routing works') throw new Error(`Paused direct request failed: ${result.stderr} ${log}`);
+    if (result.code || result.stdout !== 'direct routing works') throw new Error(`Direct request failed: ${result.stderr} ${log}`);
   }
   const dns = await dnsQuery();
-  if ((dns[3] & 15) !== 0 || dns.readUInt16BE(6) === 0) throw new Error('Paused DNS did not resolve localhost');
-  // requireCore checks the managed path; this fixture uses the existing binary.
-  await writeFile(paths.core, 'fixture presence marker');
-  await service.setDirectRouting(false);
+  if ((dns[3] & 15) !== 0 || dns.readUInt16BE(6) === 0) throw new Error('Direct DNS did not resolve localhost');
+  const panel = new VpsClient(async () => new Response(JSON.stringify({ mode: 'off', requested_mode: 'off', switch_in_progress: false })));
+  await app.chooseExit('dmit', panel);
+  if (!app.model.switchOn || app.model.direct) throw new Error('DMIT exit did not restore routing');
   await checkHostRecord();
   await checkPrivateRecord();
-  if ((await request('127.0.0.1')).code === 0) throw new Error('Resume did not restore routing');
-  if (((await dnsQuery('sbm-unlisted.invalid'))[3] & 15) !== 5) throw new Error('Resume did not restore DNS');
-  if (child.pid !== pid || child.exitCode !== null) throw new Error('Pause/Start changed the core process');
-  console.log('PASS: real sing-box routing and DNS switch direct and back; internal route survives Pause; static A/AAAA survive; private DNS reaches its server including a name added while paused; same PID, no lifecycle commands or authorization.');
+  if ((await request('127.0.0.1')).code === 0) throw new Error('DMIT selection did not restore routing');
+  if (((await dnsQuery('sbm-unlisted.invalid'))[3] & 15) !== 5) throw new Error('DMIT selection did not restore DNS');
+  if (child.pid !== pid || child.exitCode !== null) throw new Error('Exit selection changed the core process');
+  console.log('PASS: real sing-box routing and DNS switch direct and back; internal route survives direct mode; static A/AAAA survive; private DNS reaches its server including a name added in direct mode; same PID, no lifecycle commands or authorization.');
 } finally {
   child.kill(); await exited; target.close(); authoritative.close(); await rm(base, { recursive: true, force: true });
 }

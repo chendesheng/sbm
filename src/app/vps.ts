@@ -86,16 +86,15 @@ export class VpsController {
   private wpsGeneration = 0;
   private exitReading = false;
   private wpsReading = false;
-  private exitWriting = false;
   private wpsWriting = false;
   private wpsConfirmed = false;
   constructor(private readonly client: VpsClient, private readonly render: (model: VpsModel) => void, private readonly alert: (message: string) => void) {}
 
   async refresh(): Promise<void> { await Promise.all([this.refreshExit(), this.refreshWps()]); }
-  private async refreshExit(): Promise<void> {
-    if (this.exitReading || this.exitWriting) return;
+  async refreshExit(force = false): Promise<void> {
+    if (this.exitReading && !force) return;
     this.exitReading = true;
-    const generation = this.exitGeneration;
+    const generation = ++this.exitGeneration;
     try {
       const status = await this.client.status();
       if (generation !== this.exitGeneration) return;
@@ -106,7 +105,7 @@ export class VpsController {
     } catch {
       if (generation !== this.exitGeneration) return;
       this.model.mode = ''; this.model.exitAvailable = false; this.model.exitLabel = 'Unavailable';
-    } finally { this.exitReading = false; this.render(this.model); }
+    } finally { if (generation === this.exitGeneration) { this.exitReading = false; this.render(this.model); } }
   }
   private showWps(status: WpsStatus) {
     this.wpsConfirmed = status.enabled;
@@ -128,18 +127,8 @@ export class VpsController {
       this.model.wpsAvailable = false; this.model.wpsLabel = 'Unavailable';
     } finally { this.wpsReading = false; this.render(this.model); }
   }
-  async select(mode: ExitMode): Promise<void> {
-    if (this.exitWriting || !this.model.exitAvailable || mode === this.model.mode) return;
-    this.exitWriting = true; ++this.exitGeneration;
-    this.model.exitAvailable = false; this.model.exitLabel = `Switching to ${exitNames[mode]}…`; this.render(this.model);
-    try { await this.client.select(mode); }
-    catch { this.model.exitLabel = 'Check status'; this.alert('The exit change could not be confirmed. It may still be running; reopen the menu to refresh.'); }
-    finally { this.exitWriting = false; this.render(this.model); }
-    // Acceptance is not completion. Only status updates the selected checkmark.
-    await this.refreshExit();
-  }
   async setWps(enabled: boolean, canChange = true): Promise<void> {
-    // Acknowledge every native click, including one queued just before pause.
+    // Acknowledge every native click, including one queued just before the core stopped.
     ++this.model.wpsRevision;
     if (!canChange || !this.model.wpsAvailable) { this.render(this.model); return; }
     ++this.wpsGeneration;

@@ -74,12 +74,12 @@ class FakePanel extends VpsClient {
 test('exit checkmark follows applied status, not request acceptance; rollback and offline states recover', async () => {
   const panel = new FakePanel(), alerts: string[] = [];
   const control = new VpsController(panel, () => {}, value => alerts.push(value));
-  await control.refresh(); await control.select('japan');
+  await control.refresh(); await panel.select('japan'); await control.refreshExit();
   expect(control.model).toMatchObject({ mode: 'off', exitLabel: 'Switching to Japan…', exitAvailable: false });
-  await control.select('usa_la'); expect(panel.writes).toBe(1);
+  expect(panel.writes).toBe(1);
   panel.exit = { mode: 'japan', requested_mode: 'japan', switch_in_progress: false };
   await control.refresh(); expect(control.model).toMatchObject({ mode: 'japan', exitAvailable: true });
-  await control.select('usa_la');
+  await panel.select('usa_la'); await control.refreshExit();
   panel.exit = { ...panel.exit, switch_in_progress: false, last_attempt: { state: 'failed' } };
   await control.refresh(); expect(control.model.exitLabel).toBe('Switch failed · Japan');
   panel.readsFail = true; await control.refresh();
@@ -150,7 +150,7 @@ test('rapid WPS toggles coalesce when the first request already achieves the lat
   expect(control.model).toMatchObject({ wpsEnabled: true, wpsAvailable: true, wpsRevision: 3 });
 });
 
-test('a failed latest WPS write restores confirmed state; a click queued before pause is acknowledged', async () => {
+test('a failed latest WPS write restores confirmed state; a click queued before stop is acknowledged', async () => {
   const panel = new FakePanel(), alerts: string[] = [];
   let reject!: (error: Error) => void;
   panel.setWps = () => new Promise<WpsStatus>((_resolve, fail) => { reject = fail; });
