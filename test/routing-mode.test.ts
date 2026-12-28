@@ -86,8 +86,26 @@ test('refuses remote controllers before sending credentials', async () => {
   await writeFile(f.paths.config, JSON.stringify(config));
   await expect(f.routing.mode()).rejects.toThrow('loopback'); expect(f.requests).toEqual([]);
 });
-test('menu exit choices use the API without authorization or launchctl mutations and keep a live PID', async () => {
+function addMeshRoutes(config: any) {
+  const domain = ['device.example.ts.net'];
+  config.dns.rules.unshift({ action: 'route', server: 'magicdns', domain });
+  const ip_cidr = ['192.168.8.0/24', '192.168.12.0/24'];
+  const rules = [
+    { action: 'resolve', server: 'magicdns', domain },
+    { action: 'route', ip_cidr, default_interface_address: [ip_cidr[0]], outbound: 'direct' },
+    { action: 'route', ip_cidr, outbound: 'mesh-tailscale' },
+    { action: 'route', ip_cidr: ['192.0.2.10/32'], network: 'tcp', port: 7777, outbound: 'mesh-tailscale' },
+    { action: 'route', ip_cidr: ['100.96.0.0/24'], outbound: 'private-mesh' },
+  ];
+  config.route.rules.splice(1, 0, ...rules.map(rule => ({ ...rule, clash_mode: DIRECT_MODE })));
+  config.route.rules.push(...rules);
+}
+
+test.each(['standard', 'mesh'])('menu switches %s profile without authorization or launchctl mutations', async profile => {
   const f = await fixture(); await writeFile(f.paths.core, 'core');
+  const config = JSON.parse(f.prepared);
+  if (profile === 'mesh') addMeshRoutes(config);
+  await writeFile(f.paths.config, JSON.stringify(config));
   const calls: string[][] = [], alerts: string[] = [], authorized: string[] = [];
   const service = new Service(f.paths, async args => {
     calls.push(args);
@@ -113,6 +131,34 @@ test('menu exit choices use the API without authorization or launchctl mutations
   expect(f.mode).toBe('Global');
   expect(authorized).toEqual([]); expect(alerts).toEqual([]);
   expect(calls.filter(x => x[0] === '/bin/launchctl').every(x => x[1] === 'print')).toBe(true);
+  expect(JSON.parse(await readFile(f.paths.config, 'utf8'))).toEqual(config);
+});
+
+test('Direct accepts only existing, matching, narrowly scoped mesh exceptions', async () => {
+  const f = await fixture();
+  const config = JSON.parse(f.prepared);
+  addMeshRoutes(config);
+  await writeFile(f.paths.config, JSON.stringify(config));
+  expect(await directRoutingReady(f.paths)).toBe(true);
+  expect(JSON.parse(await prepareRoutingConfig(f.paths))).toEqual(config);
+
+  for (const change of [
+    (rules: any[]) => { rules[4].port++; },
+    (rules: any[]) => { rules[3].ip_cidr = rules[3].ip_cidr.slice(1); },
+    (rules: any[]) => { rules[4].ip_cidr = rules.at(-2).ip_cidr = ['192.0.2.0/24']; },
+    (rules: any[]) => { delete rules[4].port; delete rules.at(-2).port; },
+    (rules: any[]) => { rules.splice(5, 1); },
+  ]) {
+    const invalid = structuredClone(config);
+    change(invalid.route.rules);
+    await writeFile(f.paths.config, JSON.stringify(invalid));
+    expect(await directRoutingReady(f.paths)).toBe(false);
+    await expect(prepareRoutingConfig(f.paths)).rejects.toThrow('reserved');
+  }
+
+  config.route.rules.splice(2, 3);
+  await writeFile(f.paths.config, JSON.stringify(config));
+  expect(JSON.parse(await prepareRoutingConfig(f.paths))).toEqual(config);
 });
 
 test('a failed Resume cleanup can be retried after the mode already changed', async () => {

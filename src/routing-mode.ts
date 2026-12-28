@@ -56,6 +56,22 @@ function isTailHost(cidr: string): boolean {
   const range = ipv4Range(cidr);
   return !!range && range[0] === range[1] && range[0] >= 0x64400000 && range[1] <= 0x647fffff;
 }
+const privateRanges = ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'].map(cidr => ipv4Range(cidr)!);
+function isPrivateSubnet(cidr: string): boolean {
+  const range = ipv4Range(cidr);
+  return !!range && privateRanges.some(([start, end]) => start <= range[0] && range[1] <= end);
+}
+function isMeshException(rule: Config, cidrs: string[]): boolean {
+  if (rule.action !== 'route' || !cidrs.length) return false;
+  if (cidrs.every(isPrivateSubnet)) {
+    return (rule.outbound === 'mesh-tailscale' || rule.outbound === 'direct')
+      && Object.keys(rule).every(key => ['action', 'outbound', 'ip_cidr', 'default_interface_address'].includes(key));
+  }
+  const host = ipv4Range(cidrs[0]);
+  return cidrs.length === 1 && !!host && host[0] === host[1] && rule.outbound === 'mesh-tailscale'
+    && rule.network === 'tcp' && Number.isInteger(rule.port) && rule.port > 0 && rule.port <= 65535
+    && Object.keys(rule).every(key => ['action', 'outbound', 'ip_cidr', 'network', 'port'].includes(key));
+}
 function directRouteRules(config: Config): Config[] {
   // Keep configured routes for the private internal network active in direct mode
   // instead of sending that traffic through the direct override.
@@ -68,6 +84,12 @@ function directRouteRules(config: Config): Config[] {
     const cidrs = typeof rule.ip_cidr === 'string' ? [rule.ip_cidr]
       : Array.isArray(rule.ip_cidr) ? rule.ip_cidr : [];
     if (!rule.invert && rule.type !== 'logical') {
+      // Some profiles explicitly mirror LAN and mesh routes in Direct. Respect
+      // those exact copies without adding new exceptions to other profiles.
+      if (magic && isMeshException(rule, cidrs)) {
+        const mirror = { ...rule, clash_mode: DIRECT_MODE };
+        if (rules.some(candidate => candidate?.clash_mode === DIRECT_MODE && same(candidate, mirror))) return [mirror];
+      }
       if (magic && (rule.action === 'reject' || rule.action === 'resolve' && rule.server === 'magicdns')
           && policies.some(r => r.server === 'magicdns' && Array.isArray(r.domain)
             && r.domain.length && same(r.domain, rule.domain))) return [{ ...rule, clash_mode: DIRECT_MODE }];
