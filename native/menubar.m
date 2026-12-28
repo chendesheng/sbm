@@ -163,9 +163,9 @@ static BOOL menuTitleFits(NSString *title) {
     NSMenu *exits = [[NSMenu alloc] initWithTitle:@"Exit"];
     exits.autoenablesItems = NO;
     NSMutableArray *choices = [NSMutableArray array];
-    NSArray *names = @[@"Direct", @"DMIT direct", @"Japan", @"Los Angeles"];
+    NSArray *names = @[@"Direct", @"Office", @"DMIT direct", @"Japan", @"Los Angeles"];
     for (NSInteger index = 0; index < names.count; index++) {
-        if (index == 1) [exits addItem:[NSMenuItem separatorItem]];
+        if (index == 2) [exits addItem:[NSMenuItem separatorItem]];
         NSMenuItem *choice = [exits addItemWithTitle:names[index] action:@selector(selectExit:) keyEquivalent:@""];
         choice.target = self; choice.tag = 9 + index; choice.enabled = NO;
         [choices addObject:choice];
@@ -207,45 +207,54 @@ static BOOL menuTitleFits(NSString *title) {
         __block NSInteger vpsStep = 0;
         NSDate *started = [NSDate date];
         NSTimer *monitor = [NSTimer timerWithTimeInterval:0.15 repeats:YES block:^(NSTimer *timer) {
-            if (vpsStep == 0 && self.exitChoices[2].enabled && self.wpsSwitch.enabled) {
-                [self selectExit:self.exitChoices[2]]; [self.wpsSwitch performClick:nil]; vpsStep = 1;
+            if (vpsStep == 0 && self.exitChoices[3].enabled && self.wpsSwitch.enabled) {
+                [self selectExit:self.exitChoices[3]]; [self.wpsSwitch performClick:nil]; vpsStep = 1;
                 if (self.wpsSwitch.state != NSControlStateValueOn || !self.wpsSwitch.enabled) vpsStep = -1;
-            } else if (vpsStep == 1 && self.exitChoices[2].state == NSControlStateValueOn && self.wpsSwitch.state == NSControlStateValueOn) {
-                [self selectExit:self.exitChoices[0]]; vpsStep = 2;
-            } else if (vpsStep == 2 && self.exitChoices[0].state == NSControlStateValueOn) {
-                BOOL direct = [self.exitChoices[0].title isEqual:@"Direct"] && self.exitChoices[2].state == NSControlStateValueOff;
+            } else if (vpsStep == 1 && self.exitChoices[3].state == NSControlStateValueOn && self.wpsSwitch.state == NSControlStateValueOn) {
+                [self selectExit:self.exitChoices[1]]; vpsStep = 2;
+            } else if (vpsStep == 2 && self.exitChoices[1].state == NSControlStateValueOn) {
+                BOOL office = [self.exitChoices[1].title isEqual:@"Office"] && self.exitChoices[0].state == NSControlStateValueOff
+                    && self.exitChoices[3].state == NSControlStateValueOff;
+                if (@available(macOS 14.4, *)) office = office && [self.exitItem.subtitle isEqual:@"Office"];
+                if (!office || ![self.stateLabel.stringValue isEqual:@"Running"] || self.serviceSwitch.state != NSControlStateValueOn
+                    || self.wpsItem.hidden || !self.wpsSwitch.enabled || self.wpsSwitch.state != NSControlStateValueOn
+                    || self.exitItem.hidden || !self.exitChoices[4].enabled) vpsStep = -1;
+                else { [self selectExit:self.exitChoices[0]]; vpsStep = 3; }
+            } else if (vpsStep == 3 && self.exitChoices[0].state == NSControlStateValueOn) {
+                BOOL direct = [self.exitChoices[0].title isEqual:@"Direct"] && self.exitChoices[1].state == NSControlStateValueOff
+                    && self.exitChoices[3].state == NSControlStateValueOff;
                 if (@available(macOS 14.4, *)) direct = direct && [self.exitItem.subtitle isEqual:@"Direct"];
                 if (!direct || ![self.stateLabel.stringValue isEqual:@"Running"] || self.serviceSwitch.state != NSControlStateValueOn
                     || self.wpsItem.hidden || !self.wpsSwitch.enabled || self.wpsSwitch.state != NSControlStateValueOn
-                    || self.exitItem.hidden || !self.exitChoices[3].enabled) vpsStep = -1;
-                else { [self.wpsSwitch performClick:nil]; [self selectExit:self.exitChoices[3]]; vpsStep = 3; }
-            } else if (vpsStep == 3 && self.exitChoices[3].state == NSControlStateValueOn && self.wpsSwitch.state == NSControlStateValueOff) {
-                [self selectExit:self.exitChoices[1]]; vpsStep = 4;
-            } else if (vpsStep == 4 && self.exitChoices[1].state == NSControlStateValueOn && self.exitChoices[0].state == NSControlStateValueOff) {
-                [self.serviceSwitch performClick:nil]; vpsStep = 5;
+                    || self.exitItem.hidden || !self.exitChoices[4].enabled) vpsStep = -1;
+                else { [self.wpsSwitch performClick:nil]; [self selectExit:self.exitChoices[4]]; vpsStep = 4; }
+            } else if (vpsStep == 4 && self.exitChoices[4].state == NSControlStateValueOn && self.wpsSwitch.state == NSControlStateValueOff) {
+                [self selectExit:self.exitChoices[2]]; vpsStep = 5;
+            } else if (vpsStep == 5 && self.exitChoices[2].state == NSControlStateValueOn && self.exitChoices[0].state == NSControlStateValueOff) {
+                [self.serviceSwitch performClick:nil]; vpsStep = 6;
                 if (self.serviceSwitch.state != NSControlStateValueOff || !self.serviceSwitch.enabled || !self.quitItem.enabled) vpsStep = -1;
                 NSDictionary *stale;
                 @synchronized ([SbmMenu class]) { stale = lastModel; }
                 if (stale) [self receive:stale];
                 if (self.serviceSwitch.state != NSControlStateValueOff) vpsStep = -1;
-            } else if (vpsStep == 5 && [self.stateLabel.stringValue isEqual:@"Stopped"] && !self.exitItem.enabled
+            } else if (vpsStep == 6 && [self.stateLabel.stringValue isEqual:@"Stopped"] && !self.exitItem.enabled
                 && !self.wpsItem.hidden && !self.wpsSwitch.enabled) {
                 [self.serviceSwitch performClick:nil];
                 [self.serviceSwitch performClick:nil];
-                [self.serviceSwitch performClick:nil]; vpsStep = 6;
+                [self.serviceSwitch performClick:nil]; vpsStep = 7;
                 if (self.serviceSwitch.state != NSControlStateValueOn || !self.serviceSwitch.enabled) vpsStep = -1;
-            } else if (vpsStep == 6 && [self.stateLabel.stringValue isEqual:@"Running"]
-                && self.exitItem.enabled && self.wpsSwitch.enabled) vpsStep = 7;
+            } else if (vpsStep == 7 && [self.stateLabel.stringValue isEqual:@"Running"]
+                && self.exitItem.enabled && self.wpsSwitch.enabled) vpsStep = 8;
             NSString *title = self.upgradeItem.title;
             if (self.upgradeItem.hidden && !self.upgradeItem.enabled && self.serviceSwitch.enabled) sawChecking = YES;
-            if (vpsStep == 7 && sawChecking && !startedUpgrade && !self.upgradeItem.hidden && [title hasPrefix:@"Upgrade to "] && self.upgradeItem.enabled && menuTitleFits(title)) {
+            if (vpsStep == 8 && sawChecking && !startedUpgrade && !self.upgradeItem.hidden && [title hasPrefix:@"Upgrade to "] && self.upgradeItem.enabled && menuTitleFits(title)) {
                 startedUpgrade = YES; [self upgrade:nil];
             }
             if (!self.upgradeItem.hidden && [title hasPrefix:@"Upgrading ("] && ![title isEqual:previousTitle] && menuTitleFits(title)) {
                 previousTitle = [title copy]; changes++;
             }
-            BOOL passed = vpsStep == 7 && sawChecking && startedUpgrade && changes >= 3 && !self.upgradeItem.enabled && !self.serviceSwitch.enabled
-                && self.exitChoices.count == 4 && [self.item.menu itemWithTitle:@"Proxy"] == nil
+            BOOL passed = vpsStep == 8 && sawChecking && startedUpgrade && changes >= 3 && !self.upgradeItem.enabled && !self.serviceSwitch.enabled
+                && self.exitChoices.count == 5 && [self.item.menu itemWithTitle:@"Proxy"] == nil
                 && [self.item.menu indexOfItem:self.exitItem] + 1 == [self.item.menu indexOfItem:self.wpsItem]
                 && menuTitleFits(@"WPS tunnel")
                 && self.item.menu.itemArray.firstObject == self.stateItem
@@ -295,7 +304,7 @@ static BOOL menuTitleFits(NSString *title) {
     self.wpsEnabled = !self.wpsEnabled;
     ++self.wpsRevision;
     self.wpsSwitch.state = self.wpsEnabled ? NSControlStateValueOn : NSControlStateValueOff;
-    @synchronized ([SbmMenu class]) { [actions addObject:self.wpsEnabled ? @13 : @14]; }
+    @synchronized ([SbmMenu class]) { [actions addObject:self.wpsEnabled ? @14 : @15]; }
 }
 - (void)quit:(id)sender { if (!self.busy) [NSApp terminate:nil]; }
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
@@ -352,12 +361,12 @@ static BOOL menuTitleFits(NSString *title) {
         NSString *label = message[@"exitLabel"];
         if (@available(macOS 14.4, *)) self.exitItem.subtitle = label;
         else self.exitItem.title = [@"Exit — " stringByAppendingString:label];
-        NSArray *modes = @[@"direct", @"off", @"japan", @"usa_la"];
+        NSArray *modes = @[@"direct", @"office", @"off", @"japan", @"usa_la"];
         for (NSInteger index = 0; index < self.exitChoices.count; index++) {
             NSMenuItem *choice = self.exitChoices[index];
             BOOL selected = [modes[index] isEqual:message[@"mode"]];
             choice.state = selected ? NSControlStateValueOn : NSControlStateValueOff;
-            choice.enabled = [message[index == 0 ? @"directAvailable" : @"exitAvailable"] boolValue];
+            choice.enabled = [message[index < 2 ? @"directAvailable" : @"exitAvailable"] boolValue];
         }
         // A worker/status message predating a click must not move the switch back.
         if ([message[@"wpsRevision"] integerValue] >= self.wpsRevision) {
@@ -380,7 +389,7 @@ static BOOL menuTitleFits(NSString *title) {
             finishAuthorization(3, @"The bundled control worker is missing. Rebuild or reinstall sbm.app."); return;
         }
         NSInteger action = [message[@"action"] integerValue];
-        NSString *verb = action == 1 ? @"start" : action == 2 ? @"stop" : action == 3 ? @"upgrade" : action == 9 ? @"direct" : nil;
+        NSString *verb = action == 1 ? @"start" : action == 2 ? @"stop" : action == 3 ? @"upgrade" : action == 9 ? @"direct" : action == 10 ? @"office" : nil;
         if (!verb) { finishAuthorization(3, @"Invalid action."); return; }
         NSString *command = [NSString stringWithFormat:@"%@ %@", shellQuote(worker), shellQuote(verb)];
         if (action == 3) command = [command stringByAppendingFormat:@" %@", shellQuote(message[@"directory"])];
@@ -410,7 +419,7 @@ int32_t sbm_run(uint8_t check) {
         application.delegate = menu;
         [application run];
         @synchronized ([SbmMenu class]) { closing = YES; }
-        if (interfaceTest && interfaceResult == 0) fprintf(stdout, "PASS: native menu updates during upgrade, starts and stops the core, and selects all four exits and keeps WPS available on Direct.\n");
+        if (interfaceTest && interfaceResult == 0) fprintf(stdout, "PASS: native menu updates during upgrade, starts and stops the core, and selects all five exits and keeps WPS available on Direct.\n");
         return interfaceTest ? interfaceResult : 0;
     }
 }

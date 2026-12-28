@@ -278,6 +278,16 @@ test('only unprepared Direct asks for setup, and a stale exit selection never st
   expect(f.authorized).toEqual(['direct']);
 });
 
+test('unprepared Office asks for Office setup instead of touching routing', async () => {
+  const f = await fixture(true); await f.controller.refresh();
+  f.controller.service.officeRoutingReady = async () => false;
+  f.controller.service.setOfficeRouting = async () => { throw Error('unexpected routing change'); };
+  await f.controller.chooseExit('office');
+  expect(f.authorized).toEqual(['office']);
+  expect(f.controller.model).toMatchObject({ status: 'running', direct: false, office: false, canExit: true });
+  expect(f.alerts).toEqual([]);
+});
+
 test('a stale status read and overlapping actions cannot interrupt an exit selection', async () => {
   const f = await fixture(true); await f.controller.refresh();
   const stale = deferred<{ loaded: boolean; pid: number; state: string }>();

@@ -146,7 +146,8 @@ async function main(): Promise<number> {
     if (args.command === 'disable' && !await service.bootEnabled()) { console.log(`${bootLabel} disabled. Current running state unchanged.`); return 0; }
   }
   if (args.command === 'exit' && !(await service.state()).pid) throw new Error('sing-box is not running. Run sbm start first.');
-  const routingSetup = args.exit === 'direct' && !await service.directRoutingReady();
+  const routingSetup = args.exit === 'direct' && !await service.directRoutingReady()
+    || args.exit === 'office' && !await service.officeRoutingReady();
   if (routingSetup) console.log(!isMacos()
     ? 'One-time direct routing setup restarts sing-box. Later exit changes keep it running.'
     : 'One-time direct routing setup restarts sing-box. Later exit changes need no administrator password.');

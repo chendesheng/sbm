@@ -14,17 +14,17 @@ import { defaultCacheRoot } from '../cache';
 export type AppStatus = 'running' | 'stopped' | 'waiting' | 'unknown';
 export type AppModel = {
   status: AppStatus; version: string; busy: boolean; canUpgrade: boolean; upgradeLabel: string;
-  switchOn: boolean; canStart: boolean; direct: boolean; canExit: boolean; selecting?: Exit; switchRevision: number;
+  switchOn: boolean; canStart: boolean; direct: boolean; office: boolean; canExit: boolean; selecting?: Exit; switchRevision: number;
 };
 type SwitchAction = 'start' | 'stop';
-export type AppAction = 'start' | 'stop' | 'direct' | 'upgrade';
+export type AppAction = 'start' | 'stop' | 'direct' | 'office' | 'upgrade';
 export type Authorize = (action: AppAction, preparedDirectory: string) => Promise<number>;
 export class AuthorizationCancelled extends Error {}
 
 export class AppController {
   readonly model: AppModel = {
     status: 'unknown', version: 'Checking…', busy: false, canUpgrade: false, upgradeLabel: '',
-    switchOn: false, canStart: false, direct: false, canExit: false, switchRevision: 0,
+    switchOn: false, canStart: false, direct: false, office: false, canExit: false, switchRevision: 0,
   };
   readonly abort = new AbortController();
   private stamp = -1;
@@ -64,7 +64,11 @@ export class AppController {
       const state = await this.service.state();
       const status = state.pid ? 'running' : state.loaded ? 'waiting' : 'stopped';
       // A controller error must not prevent stopping a running service.
-      const direct = state.pid ? await this.service.isDirectRouting().catch(() => undefined) : undefined;
+      let local: 'direct' | 'office' | undefined;
+      let localKnown = false;
+      if (state.pid) {
+        try { local = await this.service.localExit(); localKnown = true; } catch { /* The controller may be unreachable. */ }
+      }
       const installed = await exists(this.service.paths.core);
       const stamp = installed ? (await stat(this.service.paths.core)).mtimeMs : -1;
       const version = installed ? stamp !== this.stamp ? await this.service.version() : this.model.version : 'Not installed';
@@ -72,12 +76,13 @@ export class AppController {
       if (!current()) return;
       this.model.status = status;
       this.confirmedSwitchOn = this.model.switchOn = state.loaded;
-      this.model.direct = direct === true;
+      this.model.direct = local === 'direct';
+      this.model.office = local === 'office';
       this.model.version = version; this.stamp = stamp;
       const uid = process.getuid?.() ?? 0;
       this.canManage = uid === 0 || uid === this.owner.uid;
       this.model.canStart = canStart && this.canManage;
-      this.model.canExit = direct !== undefined && this.canManage;
+      this.model.canExit = localKnown && this.canManage;
     } catch {
       if (!current()) return;
       this.model.status = 'unknown'; this.model.canStart = false; this.canManage = false;
@@ -149,6 +154,7 @@ export class AppController {
       requireOwner(this.owner);
       if (!(await this.service.state()).pid) return;
       if (exit === 'direct' && !await this.service.directRoutingReady()) await this.authorize('direct', '');
+      else if (exit === 'office' && !await this.service.officeRoutingReady()) await this.authorize('office', '');
       else await withDataLock(this.service.paths, this.owner, () => selectExit(this.service, exit, false, panel));
     } catch (error) {
       if (!(error instanceof AuthorizationCancelled)) this.alert(errorMessage(error), true);

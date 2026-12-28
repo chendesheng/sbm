@@ -17,31 +17,32 @@ function render(model: AppModel, vps: VpsModel) {
 
 function renderVps(local: AppModel, vps: VpsModel) {
   const canExit = local.canExit && !local.busy && !local.selecting;
-  const mode = local.direct ? 'direct' : vps.mode;
+  const mode = local.direct ? 'direct' : local.office ? 'office' : vps.mode;
   const label = local.selecting ? `Switching to ${exitName(local.selecting)}…`
-    : local.direct ? 'Direct' : !local.canExit ? 'Unavailable' : vps.exitLabel;
+    : local.direct ? 'Direct' : local.office ? 'Office' : !local.canExit ? 'Unavailable' : vps.exitLabel;
   nativeRenderVps(mode, label, canExit, canExit && vps.exitAvailable,
     vps.wpsEnabled, vps.wpsLabel, vps.wpsAvailable, vps.wpsRevision);
 }
 
 async function engine(demo: boolean, check = false) {
   if (demo) {
-    let running = true, direct = false, busy = false, switchRevision = 0;
+    let running = true, direct = false, office = false, busy = false, switchRevision = 0;
     const vps: VpsModel = { mode: 'off', exitLabel: 'DMIT direct', exitAvailable: true, wpsEnabled: false, wpsLabel: 'Off', wpsAvailable: true, wpsRevision: 0 };
     const show = (label = 'Upgrade to 1.15.0') => render({
       status: running ? 'running' : 'stopped', version: 'Preview', busy, canStart: true, switchOn: running,
-      direct, canExit: running, switchRevision, canUpgrade: label.startsWith('Upgrade to '), upgradeLabel: label,
+      direct, office, canExit: running, switchRevision, canUpgrade: label.startsWith('Upgrade to '), upgradeLabel: label,
     }, vps);
     show();
     while (!nativeClosing()) {
       const action = nativeAction();
-      if (action >= 9 && action <= 12) {
+      if (action >= 9 && action <= 13) {
         const exit = exits[action - 9];
         direct = exit === 'direct';
-        if (exit !== 'direct') { vps.mode = remoteModes[exit]; vps.exitLabel = exitNames[vps.mode]; }
+        office = exit === 'office';
+        if (exit !== 'direct' && exit !== 'office') { vps.mode = remoteModes[exit]; vps.exitLabel = exitNames[vps.mode]; }
         show();
       }
-      if (action === 13 || action === 14) { ++vps.wpsRevision; vps.wpsEnabled = action === 13; vps.wpsLabel = vps.wpsEnabled ? 'On' : 'Off'; show(); }
+      if (action === 14 || action === 15) { ++vps.wpsRevision; vps.wpsEnabled = action === 14; vps.wpsLabel = vps.wpsEnabled ? 'On' : 'Off'; show(); }
       if (action === 1 || action === 2) { ++switchRevision; running = action === 1; show(); }
       if (action === 4) { show(''); await sleep(750); show(); }
       if (action === 3) {
@@ -60,7 +61,7 @@ async function engine(demo: boolean, check = false) {
     if (pending) throw new Error('Another authorization is pending.');
     return new Promise<number>((resolve, reject) => {
       pending = { resolve, reject };
-      nativeAuthorize(action === 'start' ? 1 : action === 'stop' ? 2 : action === 'direct' ? 9 : 3, directory);
+      nativeAuthorize(action === 'start' ? 1 : action === 'stop' ? 2 : action === 'direct' ? 9 : action === 'office' ? 10 : 3, directory);
     });
   };
   const client = new VpsClient(fetch, await vpsOrigin(storage.paths));
@@ -92,13 +93,13 @@ async function engine(demo: boolean, check = false) {
       void controller.checkForUpdates();
       void controller.refresh().then(refreshVps);
     }
-    if (coreRunning && action >= 9 && action <= 12) {
+    if (coreRunning && action >= 9 && action <= 13) {
       const exit = exits[action - 9];
       void controller.chooseExit(exit, client).then(() => {
-        if (coreRunning && exit !== 'direct') void vps.refreshExit(true);
+        if (coreRunning && exit !== 'direct' && exit !== 'office') void vps.refreshExit(true);
       });
     }
-    if (action === 13 || action === 14) void vps.setWps(action === 13, coreRunning);
+    if (action === 14 || action === 15) void vps.setWps(action === 14, coreRunning);
     await sleep(50);
   }
   controller.abort.abort();

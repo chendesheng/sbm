@@ -163,14 +163,15 @@ export async function restoreConfig(service: Service, archive: string): Promise<
     const bootEnabled = await service.bootEnabled();
     const oldBoot = paths.kind === 'macos' ? await optionalRead(paths.bootPlist) : undefined;
     const before = await service.state();
-    const wasDirect = !!before.pid && await service.isDirectRouting();
+    const wasLocal = !!before.pid && await service.localExit();
     try {
       if (before.loaded) await service.stop();
       for (const [path, data] of contents) await atomicWrite(join(paths.base, path), data);
-      if (wasDirect && !await service.directRoutingReady()) await atomicWrite(paths.config, await prepareRoutingConfig(paths));
+      if (wasLocal === 'direct' && !await service.directRoutingReady()) await atomicWrite(paths.config, await prepareRoutingConfig(paths));
+      if (wasLocal === 'office' && !await service.officeRoutingReady()) await atomicWrite(paths.config, await prepareRoutingConfig(paths, true));
       await service.validate();
       if (manifest.bootEnabled) await service.enable(); else await service.disable();
-      if (before.loaded) { await service.launch(); if (wasDirect) await service.useDirectRouting(true); }
+      if (before.loaded) { await service.launch(); if (wasLocal) await service.useLocalRouting(wasLocal, true); }
     } catch (error) {
       try {
         await service.stop();
@@ -178,7 +179,7 @@ export async function restoreConfig(service: Service, archive: string): Promise<
         if (paths.kind === 'macos') await restoreFile(paths.bootPlist, oldBoot, 0o644);
         else if (bootEnabled) await service.host.enableBoot();
         else await service.host.disableBoot();
-        if (before.loaded) { await service.launch(); if (wasDirect) await service.useDirectRouting(true); }
+        if (before.loaded) { await service.launch(); if (wasLocal) await service.useLocalRouting(wasLocal, true); }
       } catch (rollback) { throw new Error(`${errorMessage(error)} Rollback failed: ${errorMessage(rollback)}`); }
       throw new Error(`${errorMessage(error)} Previous configuration and service state restored.`);
     }

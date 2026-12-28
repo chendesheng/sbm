@@ -2,7 +2,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { readFile, rm } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { Paths, type Runner, checked, exists, atomicWrite, optionalRead, restoreFile } from './system';
-import { RoutingMode, directRoutingReady, prepareRoutingConfig } from './routing-mode';
+import { RoutingMode, directRoutingReady, officeRoutingReady, prepareRoutingConfig } from './routing-mode';
 import { createServiceHost, type ServiceHost } from './hosts';
 
 export type { ServiceState } from './hosts/types';
@@ -48,9 +48,23 @@ export class Service {
 
   async directRoutingReady() { return directRoutingReady(this.paths); }
   async isDirectRouting() { return new RoutingMode(this.paths).isDirect(); }
+  async officeRoutingReady() { return officeRoutingReady(this.paths); }
+  async isOfficeRouting() { return new RoutingMode(this.paths).isOffice(); }
+
+  async localExit(): Promise<'direct' | 'office' | undefined> {
+    if (await this.isDirectRouting()) return 'direct';
+    if (await this.isOfficeRouting()) return 'office';
+  }
 
   async useDirectRouting(preserveResume = false) {
     await new RoutingMode(this.paths).change(true, preserveResume);
+  }
+  async useOfficeRouting(preserveResume = false) {
+    await new RoutingMode(this.paths).changeLocal('office', preserveResume);
+  }
+  async useLocalRouting(exit: 'direct' | 'office', preserveResume = false) {
+    if (exit === 'direct') await this.useDirectRouting(preserveResume);
+    else await this.useOfficeRouting(preserveResume);
   }
 
   async setDirectRouting(direct: boolean, allowSetup = false): Promise<void> {
@@ -63,7 +77,21 @@ export class Service {
       await this.useDirectRouting(wasDirect);
       return;
     }
-    if (await directRoutingReady(this.paths, true)) await new RoutingMode(this.paths).change(false);
+    if (await directRoutingReady(this.paths, true) || await this.officeRoutingReady())
+      await new RoutingMode(this.paths).change(false);
+  }
+
+  async setOfficeRouting(office: boolean, allowSetup = false): Promise<void> {
+    if (!(await this.state()).pid) throw new Error('sing-box is not running. Run sbm start first.');
+    if (office) {
+      if (!allowSetup && !await this.officeRoutingReady())
+        throw new Error('Office routing is not configured. Run sbm exit office to authorize setup.');
+      const wasOffice = allowSetup && await this.isOfficeRouting();
+      if (allowSetup) await this.prepareOfficeRouting();
+      await this.useOfficeRouting(wasOffice);
+      return;
+    }
+    if (await this.officeRoutingReady()) await new RoutingMode(this.paths).change(false);
   }
 
   private async prepareDirectRouting() {
@@ -71,6 +99,15 @@ export class Service {
     const candidate = `${this.paths.config}.${crypto.randomUUID()}.direct-setup`;
     try {
       await atomicWrite(candidate, await prepareRoutingConfig(this.paths));
+      await this.start(candidate);
+    } finally { await rm(candidate, { force: true }); }
+  }
+
+  private async prepareOfficeRouting() {
+    if (await this.officeRoutingReady()) return;
+    const candidate = `${this.paths.config}.${crypto.randomUUID()}.office-setup`;
+    try {
+      await atomicWrite(candidate, await prepareRoutingConfig(this.paths, true));
       await this.start(candidate);
     } finally { await rm(candidate, { force: true }); }
   }
@@ -105,6 +142,7 @@ export class Service {
     const before = await this.state();
     if (!source && before.pid) return 'sing-box is already running.';
     const wasDirect = !!before.pid && await this.isDirectRouting();
+    const wasOffice = !!before.pid && !wasDirect && await this.isOfficeRouting();
     const old = await optionalRead(this.paths.config);
     const candidate = `${this.paths.config}.${crypto.randomUUID()}.candidate`;
     try {
@@ -125,6 +163,7 @@ export class Service {
           if (before.loaded && old) {
             await this.launch();
             if (wasDirect) await this.useDirectRouting(true);
+            else if (wasOffice) await this.useOfficeRouting(true);
           }
         } catch (rollback) {
           throw new Error(`${errorMessage(error)} Rollback failed: ${errorMessage(rollback)}`);

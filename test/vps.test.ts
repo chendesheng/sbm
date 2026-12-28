@@ -236,3 +236,15 @@ test('an offline, rejected or unconfirmed VPS exit never takes traffic out of Di
   await expect(selectExit(service, 'la', false, panel)).rejects.toThrow('not confirmed');
   expect(localWrites).toBe(0);
 });
+test('Office is a local exit: it uses the setup flag and never contacts the VPS', async () => {
+  const service = new Service(new Paths('unused'), async () => { throw Error('unexpected host command'); });
+  service.state = async () => ({ loaded: true, pid: 1, state: 'running' });
+  const calls: [boolean, boolean | undefined][] = [];
+  service.setOfficeRouting = async (active, allowSetup) => { calls.push([active, allowSetup]); };
+  let panelCalls = 0;
+  const panel = { status: async () => { panelCalls++; throw Error('unexpected VPS access'); } } as unknown as VpsClient;
+  await selectExit(service, 'office', false, panel);
+  await selectExit(service, 'office', true, panel);
+  expect(calls).toEqual([[true, false], [true, true]]);
+  expect(panelCalls).toBe(0);
+});

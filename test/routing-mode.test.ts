@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Paths } from '../src/system';
-import { DIRECT_MODE, RoutingMode, prepareRoutingConfig, directRoutingReady } from '../src/routing-mode';
+import { DIRECT_MODE, OFFICE_MODE, RoutingMode, prepareRoutingConfig, directRoutingReady, officeRoutingReady, isPrepared, isOfficePrepared } from '../src/routing-mode';
 import { Service } from '../src/service';
 import { statusText } from '../src/status';
 import { AppController } from '../src/app/controller';
@@ -46,6 +46,14 @@ async function fixture() {
   return { paths, original, prepared, requests, routing: new RoutingMode(paths), get mode() { return mode; }, get closes() { return closes; },
     set failPatch(value: boolean) { failPatch = value; }, set ignorePatch(value: boolean) { ignorePatch = value; }, set failClose(value: boolean) { failClose = value; } };
 }
+async function withOfficeRouting(f: Awaited<ReturnType<typeof fixture>>) {
+  const config = JSON.parse(await readFile(f.paths.config, 'utf8'));
+  config.outbounds.push({ type: 'socks', tag: 'mesh-tailscale', server: '127.0.0.1', server_port: 32856 });
+  await writeFile(f.paths.config, JSON.stringify(config));
+  const prepared = await prepareRoutingConfig(f.paths, true);
+  await writeFile(f.paths.config, prepared);
+  return JSON.parse(prepared);
+}
 test('setup puts direct traffic and DNS ahead of existing rules and preserves normal defaults', async () => {
   const f = await fixture(); const config = JSON.parse(f.prepared);
   expect(config.route.rules.slice(2)).toEqual(f.original.route.rules);
@@ -65,6 +73,106 @@ test('Direct closes old connections and a VPS exit restores the previous mode af
   expect(f.mode).toBe('Global'); expect(f.closes).toBe(3);
   expect(await f.routing.isDirect()).toBe(false);
   await f.routing.change(false); expect(f.closes).toBe(3);
+});
+test('Office setup appends its block after Direct, copies private routes, and is idempotent', async () => {
+  const f = await fixture();
+  const config = JSON.parse(f.prepared);
+  config.outbounds.push({ type: 'socks', tag: 'mesh-tailscale', server: '127.0.0.1', server_port: 32856 });
+  await writeFile(f.paths.config, JSON.stringify(config));
+  expect(isOfficePrepared(config)).toBe(false);
+  expect(await officeRoutingReady(f.paths)).toBe(false);
+  const prepared = JSON.parse(await prepareRoutingConfig(f.paths, true));
+  expect(isOfficePrepared(prepared)).toBe(true);
+  let directLength = 0;
+  while (config.route.rules[directLength]?.clash_mode === DIRECT_MODE) directLength++;
+  expect(prepared.route.rules.slice(0, directLength)).toEqual(config.route.rules.slice(0, directLength));
+  const block = prepared.route.rules.slice(directLength);
+  let officeLength = 0;
+  while (block[officeLength]?.clash_mode === OFFICE_MODE) officeLength++;
+  expect(block[0]).toEqual({ clash_mode: OFFICE_MODE, port: 53, action: 'hijack-dns' });
+  expect(block[officeLength - 1]).toEqual({ clash_mode: OFFICE_MODE, action: 'route', outbound: 'mesh-tailscale' });
+  expect(block.slice(officeLength)).toEqual(config.route.rules.slice(directLength));
+  await writeFile(f.paths.config, JSON.stringify(prepared));
+  expect(await officeRoutingReady(f.paths)).toBe(true);
+  expect(await directRoutingReady(f.paths)).toBe(true);
+  expect(await prepareRoutingConfig(f.paths, true)).toBe(JSON.stringify(prepared, null, 2) + '\n');
+  expect(await prepareRoutingConfig(f.paths)).toBe(JSON.stringify(prepared, null, 2) + '\n');
+});
+test('Office preparation mirrors configured internal routes and private DNS policies', async () => {
+  const f = await fixture();
+  const config = JSON.parse(f.prepared);
+  config.outbounds.push({ type: 'socks', tag: 'mesh-tailscale', server: '127.0.0.1', server_port: 32856 });
+  config.dns.rules.unshift({ action: 'route', server: 'magicdns', domain: ['dell', 'dell.example.ts.net'] });
+  config.route.rules.push(
+    { action: 'resolve', server: 'magicdns', domain: ['dell', 'dell.example.ts.net'], strategy: 'ipv4_only' },
+    { action: 'reject', domain: ['dell', 'dell.example.ts.net'] },
+    { ip_cidr: ['100.96.0.0/24'], action: 'route', outbound: 'private-mesh' },
+    { ip_cidr: ['100.96.0.4/32'], network: ['tcp'], port: [22], action: 'route', outbound: 'direct' },
+  );
+  await writeFile(f.paths.config, JSON.stringify(config));
+  const prepared = JSON.parse(await prepareRoutingConfig(f.paths, true));
+  const office = prepared.route.rules.filter((rule: any) => rule.clash_mode === OFFICE_MODE);
+  expect(office).toContainEqual({ ...config.route.rules.at(-4), clash_mode: OFFICE_MODE });
+  expect(office).toContainEqual({ ...config.route.rules.at(-3), clash_mode: OFFICE_MODE });
+  expect(office).toContainEqual({ ...config.route.rules.at(-2), clash_mode: OFFICE_MODE });
+  expect(office).toContainEqual({ ...config.route.rules.at(-1), clash_mode: OFFICE_MODE });
+  await writeFile(f.paths.config, JSON.stringify(prepared));
+  expect(await officeRoutingReady(f.paths)).toBe(true);
+});
+test('Office can be added without rewriting an older noncanonical Direct block', async () => {
+  const f = await fixture();
+  const config = JSON.parse(f.prepared);
+  config.outbounds.push({ type: 'socks', tag: 'mesh-tailscale', server: '127.0.0.1', server_port: 32856 });
+  config.route.rules.splice(1, 0, { ip_cidr: ['100.96.0.1/32'], action: 'route', outbound: 'private-mesh' });
+  await writeFile(f.paths.config, JSON.stringify(config));
+  expect(isPrepared(config)).toBe(false);
+  const prepared = JSON.parse(await prepareRoutingConfig(f.paths, true));
+  expect(isPrepared(prepared)).toBe(false);
+  expect(isOfficePrepared(prepared)).toBe(true);
+  expect(prepared.route.rules.slice(-config.route.rules.length)).toEqual(config.route.rules);
+  await writeFile(f.paths.config, JSON.stringify(prepared));
+  expect(await officeRoutingReady(f.paths)).toBe(true);
+});
+test('Office setup requires the mesh-tailscale outbound', async () => {
+  const f = await fixture();
+  await writeFile(f.paths.config, JSON.stringify(f.original));
+  await expect(prepareRoutingConfig(f.paths, true)).rejects.toThrow('mesh-tailscale outbound');
+});
+test('Office shares the original resume mode with Direct and restores it after switching between them', async () => {
+  const f = await fixture(); await withOfficeRouting(f);
+  await f.routing.changeLocal('office');
+  expect(f.mode).toBe(OFFICE_MODE); expect(await f.routing.isOffice()).toBe(true); expect(await f.routing.isDirect()).toBe(false);
+  expect(await f.routing.pendingResume()).toBe(true);
+  await f.routing.change(true);
+  expect(f.mode).toBe(DIRECT_MODE); expect(await f.routing.isOffice()).toBe(false); expect(await f.routing.isDirect()).toBe(true);
+  await f.routing.changeLocal('office');
+  expect(f.mode).toBe(OFFICE_MODE);
+  await f.routing.change(false);
+  expect(f.mode).toBe('Global'); expect(await f.routing.isOffice()).toBe(false); expect(await f.routing.pendingResume()).toBe(false);
+  expect(f.closes).toBe(4);
+});
+test('status and the menu report Office without reading the VPS', async () => {
+  const f = await fixture(); await withOfficeRouting(f); await f.routing.changeLocal('office');
+  await writeFile(f.paths.core, 'core');
+  const calls: string[][] = [], alerts: string[] = [], authorized: string[] = [];
+  const service = new Service(f.paths, async args => {
+    calls.push(args);
+    return { code: 0, stderr: '', stdout: args[1] === 'version' ? 'sing-box version 1.14.4' : 'state = running\npid = 101\n' };
+  });
+  const app = new AppController(service, { uid: process.getuid!(), gid: process.getgid!() }, async action => { authorized.push(action); return 0; }, () => {}, message => alerts.push(message));
+  await app.refresh();
+  expect(app.model).toMatchObject({ status: 'running', direct: false, office: true, canExit: true });
+  expect(await statusText(service)).toContain('State: running (PID 101)\nExit: Office');
+  let panelReads = 0;
+  const client = new VpsClient(async () => { panelReads++; return Response.json({ mode: 'off', requested_mode: 'off', switch_in_progress: false }); });
+  await app.chooseExit('direct', client);
+  expect(panelReads).toBe(0);
+  expect(app.model).toMatchObject({ direct: true, office: false });
+  await app.chooseExit('office', client);
+  expect(panelReads).toBe(0);
+  expect(app.model).toMatchObject({ direct: false, office: true });
+  expect(authorized).toEqual([]); expect(alerts).toEqual([]);
+  expect(calls.filter(x => x[0] === '/bin/launchctl').every(x => x[1] === 'print')).toBe(true);
 });
 test('failed or ignored mode changes are reported without closing connections', async () => {
   const f = await fixture(); f.failPatch = true;

@@ -68,11 +68,13 @@ describe('arguments', () => {
   test('upgrade retains its operation and accepts the same version option', () => {
     expect(parseArgs(['upgrade', '--version', '1.14.4'])).toEqual({ command: 'upgrade', value: '1.14.4' });
   });
-  test('exit accepts exactly four choices and rejects the removed commands', () => {
-    for (const exit of ['direct', 'dmit', 'japan', 'la'] as const) expect(parseArgs(['exit', exit])).toEqual({ command: 'exit', exit });
+  test('exit accepts exactly five choices and rejects the removed commands', () => {
+    for (const exit of ['direct', 'office', 'dmit', 'japan', 'la'] as const) expect(parseArgs(['exit', exit])).toEqual({ command: 'exit', exit });
     for (const args of [['exit'], ['exit', 'off'], ['exit', 'direct', 'extra'], ['pause'], ['pause', '--help'], ['proxy'], ['proxy', 'on'], ['proxy', 'off']])
       expect(() => parseArgs(args)).toThrow();
     expect(HELP).toContain('sbm exit direct');
+    expect(HELP.indexOf('sbm exit office')).toBeGreaterThan(HELP.indexOf('sbm exit direct'));
+    expect(HELP.indexOf('sbm exit office')).toBeLessThan(HELP.indexOf('sbm exit dmit|japan|la'));
     expect(HELP).toContain('sbm exit dmit|japan|la');
     expect(HELP).not.toContain('pause');
     expect(HELP).not.toContain('sbm proxy');

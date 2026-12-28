@@ -5,12 +5,16 @@ import { atomicWrite, optionalRead, type Paths } from './system';
 import { PANEL_HOST, PANEL_PORT, panelAddress } from './vps-panel';
 
 export const DIRECT_MODE = 'sbm-direct';
+export const OFFICE_MODE = 'sbm-office';
 // These tags are stored in existing sing-box configurations. Keep them stable.
 const DIRECT = 'sbm-pause-direct';
+// The existing authenticated SOCKS listener into the sing-box Tailscale mesh.
+const OFFICE = 'mesh-tailscale';
 const DNS = 'sbm-pause-dns';
 const INTERNAL_CIDR = '100.96.0.0/24';
 type Config = Record<string, any>;
 const setupError = 'Direct routing is not configured. Run sbm exit direct to authorize setup.';
+const officeSetupError = 'Office routing is not configured. Run sbm exit office to authorize setup.';
 
 export async function readConfig(paths: Paths): Promise<Config> {
   try { return JSON.parse(await readFile(paths.config, 'utf8')); }
@@ -72,7 +76,7 @@ function isMeshException(rule: Config, cidrs: string[]): boolean {
     && rule.network === 'tcp' && Number.isInteger(rule.port) && rule.port > 0 && rule.port <= 65535
     && Object.keys(rule).every(key => ['action', 'outbound', 'ip_cidr', 'network', 'port'].includes(key));
 }
-function directRouteRules(config: Config): Config[] {
+function directRouteRules(config: Config, mode = DIRECT_MODE): Config[] {
   // Keep configured routes for the private internal network active in direct mode
   // instead of sending that traffic through the direct override.
   const rules: Config[] = config.route?.rules || [];
@@ -87,15 +91,15 @@ function directRouteRules(config: Config): Config[] {
       // Some profiles explicitly mirror LAN and mesh routes in Direct. Respect
       // those exact copies without adding new exceptions to other profiles.
       if (magic && isMeshException(rule, cidrs)) {
-        const mirror = { ...rule, clash_mode: DIRECT_MODE };
-        if (rules.some(candidate => candidate?.clash_mode === DIRECT_MODE && same(candidate, mirror))) return [mirror];
+        const mirror = { ...rule, clash_mode: mode };
+        if (rules.some(candidate => candidate?.clash_mode === mode && same(candidate, mirror))) return [mirror];
       }
       if (magic && (rule.action === 'reject' || rule.action === 'resolve' && rule.server === 'magicdns')
           && policies.some(r => r.server === 'magicdns' && Array.isArray(r.domain)
-            && r.domain.length && same(r.domain, rule.domain))) return [{ ...rule, clash_mode: DIRECT_MODE }];
+            && r.domain.length && same(r.domain, rule.domain))) return [{ ...rule, clash_mode: mode }];
       if (lan && (same(rule.rule_set, ['internal-lan-domains'])
           || rule.action === 'resolve' && rule.server === 'private-dns' && same(rule.domain_suffix, ['internal']))) {
-        return [{ ...rule, clash_mode: DIRECT_MODE }];
+        return [{ ...rule, clash_mode: mode }];
       }
     }
     const internal = cidrs.filter((c: string) => intersectsInternal(c)
@@ -103,12 +107,12 @@ function directRouteRules(config: Config): Config[] {
     if (!internal.length) return [];
     const copy: Config = internal.length === cidrs.length ? { ...rule }
       : { ...rule, ip_cidr: Array.isArray(rule.ip_cidr) ? internal : internal[0] };
-    return [{ ...copy, clash_mode: DIRECT_MODE }];
+    return [{ ...copy, clash_mode: mode }];
   });
 }
 // The control panel's numeric address is public, but its listener is only
 // reachable via the configured VPS outbound. Never exempt the whole server.
-function panelRoute(config: Config): Config | undefined {
+function panelRoute(config: Config, mode = DIRECT_MODE): Config | undefined {
   const ip = panelAddress(config);
   if (!ip) return;
   const route = config.route?.rules?.find((rule: Config) =>
@@ -116,7 +120,7 @@ function panelRoute(config: Config): Config | undefined {
     && (!rule.action || rule.action === 'route') && typeof rule.outbound === 'string'
     && Object.keys(rule).every(key => ['domain', 'domain_suffix', 'outbound', 'action'].includes(key)));
   if (!route || !config.outbounds?.some((out: Config) => out.tag === route.outbound && !['direct', 'block', 'dns'].includes(out.type))) return;
-  return { clash_mode: DIRECT_MODE, network: 'tcp', ip_cidr: [`${ip}/32`], port: PANEL_PORT, action: 'route', outbound: route.outbound };
+  return { clash_mode: mode, network: 'tcp', ip_cidr: [`${ip}/32`], port: PANEL_PORT, action: 'route', outbound: route.outbound };
 }
 function routeRules(config: Config, layout: 'current' | 'without-panel' | 'original' = 'current') {
   const panel = layout === 'current' ? panelRoute(config) : undefined;
@@ -126,6 +130,19 @@ function routeRules(config: Config, layout: 'current' | 'without-panel' | 'origi
     ...(panel ? [panel] : []),
     { clash_mode: DIRECT_MODE, action: 'route', outbound: DIRECT },
   ];
+}
+function officeRouteRules(config: Config): Config[] {
+  const panel = panelRoute(config, OFFICE_MODE);
+  return [
+    { clash_mode: OFFICE_MODE, port: 53, action: 'hijack-dns' },
+    ...directRouteRules(config, OFFICE_MODE),
+    ...(panel ? [panel] : []),
+    { clash_mode: OFFICE_MODE, action: 'route', outbound: OFFICE },
+  ];
+}
+function officeOutboundReady(config: Config): boolean {
+  return !!config.outbounds?.some((out: Config) => out?.tag === OFFICE
+    && typeof out.type === 'string' && !['direct', 'block', 'dns'].includes(out.type));
 }
 function dnsRule() { return { clash_mode: DIRECT_MODE, action: 'route', server: DNS, disable_cache: true }; }
 function directDnsRules(config: Config): Config[] {
@@ -160,6 +177,9 @@ function dnsRulesOffset(config: Config, rules: Config[]): number {
 function routeRulesMatch(config: Config, rules: Config[]): boolean {
   return rules.every((rule, index) => matches(config.route?.rules?.[index], rule));
 }
+function routeRulesMatchAt(config: Config, offset: number, rules: Config[]): boolean {
+  return rules.every((rule, index) => matches(config.route?.rules?.[offset + index], rule));
+}
 function preparedWith(config: Config, route: Config[], dns: Config[]): boolean {
   return routeRulesMatch(config, route)
     && dnsRulesOffset(config, dns) >= 0
@@ -169,6 +189,12 @@ function preparedWith(config: Config, route: Config[], dns: Config[]): boolean {
 export function isPrepared(config: Config): boolean {
   return preparedWith(config, routeRules(config), directDnsRules(config));
 }
+function officePrepared(config: Config): boolean {
+  if (!officeOutboundReady(config)) return false;
+  const rules = officeRouteRules(config);
+  return isPrepared(config) ? routeRulesMatchAt(config, routeRules(config).length, rules) : routeRulesMatch(config, rules);
+}
+export function isOfficePrepared(config: Config): boolean { return officePrepared(config); }
 function legacyRouteBlock(config: Config): Config[] | undefined {
   return [routeRules(config), routeRules(config, 'without-panel'), routeRules(config, 'original')].find(route =>
     [directDnsRules(config), [dnsRule()]].some(dns => preparedWith(config, route, dns)));
@@ -181,6 +207,14 @@ export async function directRoutingReady(paths: Paths, allowLegacy = false): Pro
   controller(config);
   return true;
 }
+export async function officeRoutingReady(paths: Paths): Promise<boolean> {
+  let config: Config;
+  try { config = JSON.parse(await readFile(paths.config, 'utf8')); }
+  catch (error) { if (error instanceof SyntaxError) return false; throw error; }
+  if (!config || !officePrepared(config)) return false;
+  controller(config);
+  return true;
+}
 async function freePort(): Promise<number> {
   const server = createServer();
   await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
@@ -189,9 +223,27 @@ async function freePort(): Promise<number> {
   if (!address || typeof address === 'string') throw new Error('Cannot allocate the routing controller port.');
   return address.port;
 }
-export async function prepareRoutingConfig(paths: Paths): Promise<string> {
+function addOfficeBlock(config: Config) {
+  if (officePrepared(config)) return;
+  if (JSON.stringify(config).includes(`"clash_mode":"${OFFICE_MODE}"`)
+      || !officeOutboundReady(config)) {
+    if (!officeOutboundReady(config)) throw new Error(`Office routing requires the configured ${OFFICE} outbound.`);
+    throw new Error('Configuration uses reserved sbm routing names. Remove the conflicting entries before setup.');
+  }
+  const offset = isPrepared(config) ? routeRules(config).length : 0;
+  config.route.rules = [...config.route.rules.slice(0, offset), ...officeRouteRules(config), ...config.route.rules.slice(offset)];
+}
+export async function prepareRoutingConfig(paths: Paths, office = false): Promise<string> {
   const config = await readConfig(paths);
-  if (isPrepared(config)) { controller(config); return JSON.stringify(config, null, 2) + '\n'; }
+  if (isPrepared(config)) {
+    controller(config);
+    if (office) addOfficeBlock(config);
+    return JSON.stringify(config, null, 2) + '\n';
+  }
+  if (office && officePrepared(config)) {
+    controller(config);
+    return JSON.stringify(config, null, 2) + '\n';
+  }
   const previous = legacyRouteBlock(config);
   if (previous) {
     controller(config);
@@ -203,10 +255,19 @@ export async function prepareRoutingConfig(paths: Paths): Promise<string> {
       const offset = dnsRulesOffset(config, [dnsRule()]);
       config.dns.rules = [...config.dns.rules.slice(0, offset), ...directDnsRules(config), ...config.dns.rules.slice(offset + 1)];
     }
+    if (office) addOfficeBlock(config);
+    return JSON.stringify(config, null, 2) + '\n';
+  }
+  // Older Direct blocks remain untouched: add the independent Office block at
+  // the start when this profile is already using a loopback controller.
+  if (office && officeOutboundReady(config) && !JSON.stringify(config).includes(`"clash_mode":"${OFFICE_MODE}"`)) {
+    controller(config);
+    addOfficeBlock(config);
     return JSON.stringify(config, null, 2) + '\n';
   }
   if (JSON.stringify(config).includes(`"clash_mode":"${DIRECT_MODE}"`) || config.outbounds?.some((x: Config) => x.tag === DIRECT)
-      || config.dns?.servers?.some((x: Config) => x.tag === DNS)) throw new Error('Configuration uses reserved sbm routing names. Remove the conflicting entries before setup.');
+      || config.dns?.servers?.some((x: Config) => x.tag === DNS) || JSON.stringify(config).includes(`"clash_mode":"${OFFICE_MODE}"`))
+    throw new Error('Configuration uses reserved sbm routing names. Remove the conflicting entries before setup.');
   config.experimental ??= {};
   config.experimental.clash_api ??= {};
   const api = config.experimental.clash_api;
@@ -221,6 +282,7 @@ export async function prepareRoutingConfig(paths: Paths): Promise<string> {
   config.dns.servers = [...(config.dns.servers || []), { type: 'local', tag: DNS }];
   config.dns.rules = [...directDnsRules(config), ...(config.dns.rules || [])];
   config.outbounds = [...(config.outbounds || []), { type: 'direct', tag: DIRECT, domain_resolver: DNS }];
+  if (office) addOfficeBlock(config);
   return JSON.stringify(config, null, 2) + '\n';
 }
 
@@ -245,7 +307,7 @@ export class RoutingMode {
   async pendingResume() { return !!await optionalRead(join(this.paths.base, 'routing-resume.json')); }
   private async request(path: string, method = 'GET', body?: string): Promise<Response> {
     const config = await readConfig(this.paths);
-    if (!isPrepared(config) && !legacyRouteBlock(config)) throw new Error(setupError);
+    if (!isPrepared(config) && !legacyRouteBlock(config) && !officePrepared(config)) throw new Error(setupError);
     return this.send(controller(config), path, method, body);
   }
   private async send(api: { url: string; secret: string }, path: string, method: string, body?: string): Promise<Response> {
@@ -269,19 +331,27 @@ export class RoutingMode {
     if (!await directRoutingReady(this.paths, true)) return false;
     return await this.mode() === DIRECT_MODE;
   }
+  async isOffice(): Promise<boolean> {
+    if (!await officeRoutingReady(this.paths)) return false;
+    return await this.mode() === OFFICE_MODE;
+  }
   async change(direct: boolean, preserveResume = false): Promise<void> {
+    await this.changeLocal(direct ? 'direct' : undefined, preserveResume);
+  }
+  async changeLocal(exit: 'direct' | 'office' | undefined, preserveResume = false): Promise<void> {
     const before = await this.mode();
+    const local = before === DIRECT_MODE || before === OFFICE_MODE;
     const statePath = join(this.paths.base, 'routing-resume.json');
-    let next = DIRECT_MODE;
-    if (direct) {
-      // Save before changing the mode; repeated Direct selections must preserve the original mode.
-      if (before !== DIRECT_MODE && !(preserveResume && await optionalRead(statePath))) await atomicWrite(statePath, JSON.stringify({ mode: before }) + '\n');
+    let next = exit === 'office' ? OFFICE_MODE : DIRECT_MODE;
+    if (exit) {
+      // Save before changing the mode; repeated local exit selections must preserve the original mode.
+      if (!local && !(preserveResume && await optionalRead(statePath))) await atomicWrite(statePath, JSON.stringify({ mode: before }) + '\n');
     } else {
       const saved = await optionalRead(statePath);
-      if (before !== DIRECT_MODE && !saved) return;
+      if (!local && !saved) return;
       const config = await readConfig(this.paths);
-      next = before !== DIRECT_MODE ? before : saved ? JSON.parse(saved.toString()).mode : config.experimental?.clash_api?.default_mode || 'rule';
-      if (typeof next !== 'string' || !next || next === DIRECT_MODE) throw new Error('Invalid saved routing resume mode.');
+      next = local ? (saved ? JSON.parse(saved.toString()).mode : config.experimental?.clash_api?.default_mode || 'rule') : before;
+      if (typeof next !== 'string' || !next || next === DIRECT_MODE || next === OFFICE_MODE) throw new Error('Invalid saved routing resume mode.');
     }
     await this.request('/configs', 'PATCH', JSON.stringify({ mode: next }));
     if (await this.mode() !== next) throw new Error('sing-box did not apply the requested routing mode.');
@@ -300,6 +370,6 @@ export class RoutingMode {
       } else await this.request('/connections', 'DELETE');
     }
     catch { throw new Error('Routing mode changed, but existing connections could not be closed. Retry the same action to close them.'); }
-    if (!direct) await rm(statePath, { force: true });
+    if (!exit) await rm(statePath, { force: true });
   }
 }

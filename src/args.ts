@@ -7,6 +7,7 @@ Usage:
   sbm upgrade [--version <version>]  Follow stable or the installed beta series
   sbm start [--config <file>]        Start sing-box, optionally applying a configuration
   sbm exit direct                    Use direct internet access and keep private routes
+  sbm exit office                    Route internet traffic through W77 using sing-box Tailscale
   sbm exit dmit|japan|la             Use the selected shared VPS exit
   sbm stop                           Stop sing-box and keep the boot/sign-in setting
   sbm status                         Show service state and exit, version, config and log paths
@@ -54,7 +55,7 @@ export function parseArgs(args: string[]): Args {
   if (!['install', 'upgrade', 'start', 'exit', 'stop', 'status', 'enable', 'disable'].includes(command)) throw new Error(`Unknown command: ${command}. Run sbm --help.`);
   if (args.length === 2 && ['--help', '-h'].includes(args[1])) return { command: 'help' };
   if (command === 'exit') {
-    if (args.length !== 2 || !exits.includes(args[1] as Exit)) throw new Error('Expected sbm exit direct|dmit|japan|la.');
+    if (args.length !== 2 || !exits.includes(args[1] as Exit)) throw new Error('Expected sbm exit direct|office|dmit|japan|la.');
     return { command, exit: args[1] as Exit };
   }
   const option = command === 'install' || command === 'upgrade' ? '--version' : command === 'start' ? '--config' : undefined;

@@ -16,10 +16,15 @@ async function readable<T>(action: () => Promise<T>, fallback: T): Promise<T> {
 export async function statusText(service: Service, legacy = false): Promise<string> {
   const paths = service.paths;
   const state = await service.state();
-  const direct = state.pid ? await service.isDirectRouting().catch(() => undefined) : undefined;
+  let local: 'direct' | 'office' | undefined;
+  let localKnown = false;
+  if (state.pid) {
+    try { local = await service.localExit(); localKnown = true; } catch { /* Include a stopped/unreachable controller as unknown. */ }
+  }
   const stateLabel = state.pid ? 'running' : state.loaded || state.state === 'failed' ? state.state : 'stopped';
-  let exit = !state.pid ? 'inactive' : direct === undefined ? 'unknown' : direct ? 'Direct' : 'configured routing';
-  if (direct === false) {
+  let exit = !state.pid ? 'inactive' : !localKnown ? 'unknown'
+    : local === 'direct' ? 'Direct' : local === 'office' ? 'Office' : 'configured routing';
+  if (state.pid && localKnown && !local) {
     const origin = await vpsOrigin(paths).catch(() => '');
     if (origin && origin !== 'http://vps.internal') {
       try {
