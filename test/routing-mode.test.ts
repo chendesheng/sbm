@@ -74,7 +74,7 @@ test('Direct closes old connections and a VPS exit restores the previous mode af
   expect(await f.routing.isDirect()).toBe(false);
   await f.routing.change(false); expect(f.closes).toBe(3);
 });
-test('Office setup appends its block after Direct, copies private routes, and is idempotent', async () => {
+test('Office setup keeps Direct first, falls back after the normal rules, and is idempotent', async () => {
   const f = await fixture();
   const config = JSON.parse(f.prepared);
   config.outbounds.push({ type: 'socks', tag: 'mesh-tailscale', server: '127.0.0.1', server_port: 32856 });
@@ -90,13 +90,46 @@ test('Office setup appends its block after Direct, copies private routes, and is
   let officeLength = 0;
   while (block[officeLength]?.clash_mode === OFFICE_MODE) officeLength++;
   expect(block[0]).toEqual({ clash_mode: OFFICE_MODE, port: 53, action: 'hijack-dns' });
-  expect(block[officeLength - 1]).toEqual({ clash_mode: OFFICE_MODE, action: 'route', outbound: 'mesh-tailscale' });
-  expect(block.slice(officeLength)).toEqual(config.route.rules.slice(directLength));
+  expect(block.at(-1)).toEqual({ clash_mode: OFFICE_MODE, action: 'route', outbound: 'mesh-tailscale' });
+  expect(block.slice(officeLength, -1)).toEqual(config.route.rules.slice(directLength));
   await writeFile(f.paths.config, JSON.stringify(prepared));
   expect(await officeRoutingReady(f.paths)).toBe(true);
   expect(await directRoutingReady(f.paths)).toBe(true);
   expect(await prepareRoutingConfig(f.paths, true)).toBe(JSON.stringify(prepared, null, 2) + '\n');
   expect(await prepareRoutingConfig(f.paths)).toBe(JSON.stringify(prepared, null, 2) + '\n');
+});
+test('Office migrates the old catch-all behind LAN, China, special and managed routes', async () => {
+  const f = await fixture();
+  const config = JSON.parse(f.prepared);
+  config.outbounds.push({ type: 'socks', tag: 'mesh-tailscale', server: '127.0.0.1', server_port: 32856 });
+  const dns = { clash_mode: OFFICE_MODE, port: 53, action: 'hijack-dns' };
+  const fallback = { clash_mode: OFFICE_MODE, action: 'route', outbound: 'mesh-tailscale' };
+  const normal = [
+    { ip_cidr: ['192.168.8.0/24'], action: 'route', outbound: 'mesh-tailscale' },
+    { rule_set: ['sbm-direct-priority'], outbound: 'direct' },
+    { action: 'sniff' },
+    { ip_is_private: true, outbound: 'direct' },
+    { rule_set: ['geosite-cn'], outbound: 'direct' },
+    { action: 'resolve', strategy: 'ipv4_only' },
+    { rule_set: ['geoip-cn'], outbound: 'direct' },
+  ];
+  const direct = config.route.rules.slice(0, 2);
+  config.route = { final: 'proxy', rules: [...direct, dns, fallback, ...normal] };
+  await writeFile(f.paths.config, JSON.stringify(config));
+  await f.routing.changeLocal('office');
+  expect(await f.routing.isOffice()).toBe(true);
+  expect(await officeRoutingReady(f.paths)).toBe(false);
+  const updated = JSON.parse(await prepareRoutingConfig(f.paths, true));
+  expect(updated.route).toEqual({ final: 'proxy', rules: [...direct, dns, ...normal, fallback] });
+  expect(isPrepared(updated)).toBe(true);
+  expect(isOfficePrepared(updated)).toBe(true);
+  await writeFile(f.paths.config, JSON.stringify(updated));
+  expect(JSON.parse(await prepareRoutingConfig(f.paths, true))).toEqual(updated);
+  await f.routing.change(false);
+  expect(f.mode).toBe('Global');
+  config.route.rules.push({ ...fallback, port: 80 });
+  await writeFile(f.paths.config, JSON.stringify(config));
+  await expect(prepareRoutingConfig(f.paths, true)).rejects.toThrow('reserved');
 });
 test('Office preparation mirrors configured internal routes and private DNS policies', async () => {
   const f = await fixture();
@@ -129,7 +162,7 @@ test('Office can be added without rewriting an older noncanonical Direct block',
   const prepared = JSON.parse(await prepareRoutingConfig(f.paths, true));
   expect(isPrepared(prepared)).toBe(false);
   expect(isOfficePrepared(prepared)).toBe(true);
-  expect(prepared.route.rules.slice(-config.route.rules.length)).toEqual(config.route.rules);
+  expect(prepared.route.rules.slice(-config.route.rules.length - 1, -1)).toEqual(config.route.rules);
   await writeFile(f.paths.config, JSON.stringify(prepared));
   expect(await officeRoutingReady(f.paths)).toBe(true);
 });

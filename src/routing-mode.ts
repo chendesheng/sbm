@@ -131,13 +131,13 @@ function routeRules(config: Config, layout: 'current' | 'without-panel' | 'origi
     { clash_mode: DIRECT_MODE, action: 'route', outbound: DIRECT },
   ];
 }
-function officeRouteRules(config: Config): Config[] {
+const officeFallback = { clash_mode: OFFICE_MODE, action: 'route', outbound: OFFICE };
+function officePrefix(config: Config): Config[] {
   const panel = panelRoute(config, OFFICE_MODE);
   return [
     { clash_mode: OFFICE_MODE, port: 53, action: 'hijack-dns' },
     ...directRouteRules(config, OFFICE_MODE),
     ...(panel ? [panel] : []),
-    { clash_mode: OFFICE_MODE, action: 'route', outbound: OFFICE },
   ];
 }
 function officeOutboundReady(config: Config): boolean {
@@ -189,12 +189,19 @@ function preparedWith(config: Config, route: Config[], dns: Config[]): boolean {
 export function isPrepared(config: Config): boolean {
   return preparedWith(config, routeRules(config), directDnsRules(config));
 }
-function officePrepared(config: Config): boolean {
-  if (!officeOutboundReady(config)) return false;
-  const rules = officeRouteRules(config);
-  return isPrepared(config) ? routeRulesMatchAt(config, routeRules(config).length, rules) : routeRulesMatch(config, rules);
+// Older profiles sent everything to W77 immediately after the private exceptions.
+// Recognize only the exact managed layout so migration never moves a custom rule.
+function officeLayout(config: Config): 'current' | 'legacy' | undefined {
+  if (!officeOutboundReady(config) || !Array.isArray(config.route?.rules)) return;
+  const rules: Config[] = config.route.rules;
+  const offset = isPrepared(config) ? routeRules(config).length : 0;
+  const prefix = officePrefix(config);
+  if (!routeRulesMatchAt(config, offset, prefix)
+      || rules.filter(rule => rule?.clash_mode === OFFICE_MODE).length !== prefix.length + 1) return;
+  if (matches(rules[rules.length - 1], officeFallback)) return 'current';
+  if (matches(rules[offset + prefix.length], officeFallback)) return 'legacy';
 }
-export function isOfficePrepared(config: Config): boolean { return officePrepared(config); }
+export function isOfficePrepared(config: Config): boolean { return officeLayout(config) === 'current'; }
 function legacyRouteBlock(config: Config): Config[] | undefined {
   return [routeRules(config), routeRules(config, 'without-panel'), routeRules(config, 'original')].find(route =>
     [directDnsRules(config), [dnsRule()]].some(dns => preparedWith(config, route, dns)));
@@ -207,11 +214,13 @@ export async function directRoutingReady(paths: Paths, allowLegacy = false): Pro
   controller(config);
   return true;
 }
-export async function officeRoutingReady(paths: Paths): Promise<boolean> {
+export async function officeRoutingReady(paths: Paths, allowLegacy = false): Promise<boolean> {
   let config: Config;
   try { config = JSON.parse(await readFile(paths.config, 'utf8')); }
   catch (error) { if (error instanceof SyntaxError) return false; throw error; }
-  if (!config || !officePrepared(config)) return false;
+  if (!config) return false;
+  const layout = officeLayout(config);
+  if (!layout || (layout === 'legacy' && !allowLegacy)) return false;
   controller(config);
   return true;
 }
@@ -224,14 +233,22 @@ async function freePort(): Promise<number> {
   return address.port;
 }
 function addOfficeBlock(config: Config) {
-  if (officePrepared(config)) return;
+  const layout = officeLayout(config);
+  if (layout === 'current') return;
+  if (layout === 'legacy') {
+    const rules: Config[] = config.route.rules;
+    const index = rules.findIndex(rule => matches(rule, officeFallback));
+    rules.splice(index, 1);
+    rules.push(officeFallback);
+    return;
+  }
   if (JSON.stringify(config).includes(`"clash_mode":"${OFFICE_MODE}"`)
       || !officeOutboundReady(config)) {
     if (!officeOutboundReady(config)) throw new Error(`Office routing requires the configured ${OFFICE} outbound.`);
     throw new Error('Configuration uses reserved sbm routing names. Remove the conflicting entries before setup.');
   }
   const offset = isPrepared(config) ? routeRules(config).length : 0;
-  config.route.rules = [...config.route.rules.slice(0, offset), ...officeRouteRules(config), ...config.route.rules.slice(offset)];
+  config.route.rules = [...config.route.rules.slice(0, offset), ...officePrefix(config), ...config.route.rules.slice(offset), officeFallback];
 }
 export async function prepareRoutingConfig(paths: Paths, office = false): Promise<string> {
   const config = await readConfig(paths);
@@ -240,8 +257,9 @@ export async function prepareRoutingConfig(paths: Paths, office = false): Promis
     if (office) addOfficeBlock(config);
     return JSON.stringify(config, null, 2) + '\n';
   }
-  if (office && officePrepared(config)) {
+  if (office && officeLayout(config)) {
     controller(config);
+    addOfficeBlock(config);
     return JSON.stringify(config, null, 2) + '\n';
   }
   const previous = legacyRouteBlock(config);
@@ -307,7 +325,7 @@ export class RoutingMode {
   async pendingResume() { return !!await optionalRead(join(this.paths.base, 'routing-resume.json')); }
   private async request(path: string, method = 'GET', body?: string): Promise<Response> {
     const config = await readConfig(this.paths);
-    if (!isPrepared(config) && !legacyRouteBlock(config) && !officePrepared(config)) throw new Error(setupError);
+    if (!isPrepared(config) && !legacyRouteBlock(config) && !officeLayout(config)) throw new Error(setupError);
     return this.send(controller(config), path, method, body);
   }
   private async send(api: { url: string; secret: string }, path: string, method: string, body?: string): Promise<Response> {
@@ -332,7 +350,7 @@ export class RoutingMode {
     return await this.mode() === DIRECT_MODE;
   }
   async isOffice(): Promise<boolean> {
-    if (!await officeRoutingReady(this.paths)) return false;
+    if (!await officeRoutingReady(this.paths, true)) return false;
     return await this.mode() === OFFICE_MODE;
   }
   async change(direct: boolean, preserveResume = false): Promise<void> {
